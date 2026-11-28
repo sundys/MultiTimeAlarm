@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import com.example.multitimealarm.data.AlarmTaskEntity
 import com.example.multitimealarm.data.AlarmTimeEntity
@@ -40,17 +39,24 @@ object AlarmScheduler {
         val taskWithTimes = dao.getTaskWithTimes(taskId) ?: return
         val task = taskWithTimes.task
 
+        var scheduledAny = false
         for (time in taskWithTimes.times) {
             cancelTime(context, time.id)
             if (task.enabled && time.enabled) {
                 val triggerAt = TimeUtils.nextTriggerAt(task, time)
                 if (triggerAt != null) {
                     scheduleTime(context, time.id, triggerAt)
+                    scheduledAny = true
                 } else if (task.type == com.example.multitimealarm.data.TaskType.ONCE) {
                     // 一次性时间点已过期（如错过触发），自动失效
                     dao.setTimeEnabled(time.id, false)
                 }
             }
+        }
+        // 任务还开着却没有任何可触发的闹钟（错过的一次性闹钟、损坏的旧配置等）：
+        // 直接关掉任务，避免列表出现"开关已开、显示已停止"的无效状态
+        if (task.enabled && !scheduledAny) {
+            dao.setTaskEnabled(taskId, false)
         }
     }
 
@@ -111,10 +117,14 @@ object AlarmScheduler {
     fun snooze(context: Context, timeId: Long, delayMinutes: Long = TimeUtils.SNOOZE_MINUTES) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val triggerAt = System.currentTimeMillis() + delayMinutes * 60_000L
-        am.setAlarmClock(
-            AlarmManager.AlarmClockInfo(triggerAt, mainActivityIntent(context)),
-            snoozePendingIntent(context, timeId.toInt()),
-        )
+        val pi = snoozePendingIntent(context, timeId.toInt())
+        val info = AlarmManager.AlarmClockInfo(triggerAt, mainActivityIntent(context))
+        try {
+            am.setAlarmClock(info, pi)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "贪睡 setAlarmClock 被拒绝，降级 setWindow", e)
+            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 10 * 60_000L, pi)
+        }
     }
 
     private fun pendingIntent(context: Context, requestCode: Int): PendingIntent {
@@ -136,22 +146,22 @@ object AlarmScheduler {
         context: Context,
         requestCode: Int,
         intent: Intent,
-    ): PendingIntent {
-        var flags = PendingIntent.FLAG_UPDATE_CURRENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags = flags or PendingIntent.FLAG_IMMUTABLE
-        }
-        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
-    }
+    ): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        requestCode,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     private fun mainActivityIntent(context: Context): PendingIntent {
         // 部分 ROM（如 ColorOS）可能返回 null，这里显式兜底到 MainActivity
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?: Intent(context, com.example.multitimealarm.MainActivity::class.java)
-        var flags = PendingIntent.FLAG_UPDATE_CURRENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags = flags or PendingIntent.FLAG_IMMUTABLE
-        }
-        return PendingIntent.getActivity(context, 0, intent, flags)
+        return PendingIntent.getActivity(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 }

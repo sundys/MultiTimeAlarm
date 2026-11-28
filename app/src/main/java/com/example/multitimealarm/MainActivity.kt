@@ -9,7 +9,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,13 +34,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -49,13 +52,12 @@ import com.example.multitimealarm.ui.components.CategorySwitcher
 import com.example.multitimealarm.ui.edit.AlarmEditScreen
 import com.example.multitimealarm.ui.history.AlarmHistoryScreen
 import com.example.multitimealarm.ui.list.AlarmListPage
-import com.example.multitimealarm.ui.list.NapDialog
-import com.example.multitimealarm.ui.list.NapListPage
 import com.example.multitimealarm.ui.settings.SettingsScreen
 import com.example.multitimealarm.ui.theme.BrandBlue
 import com.example.multitimealarm.ui.theme.MultiTimeAlarmTheme
 import com.example.multitimealarm.ui.theme.ThemeStore
-import kotlinx.coroutines.flow.MutableStateFlow
+import com.example.multitimealarm.ui.timer.CountdownCreateDialog
+import com.example.multitimealarm.ui.timer.TimerPage
 import kotlinx.coroutines.launch
 
 /** 编辑页"新建闹钟"模式的哨兵 id（0 和正数是真实任务 id，null 表示列表页） */
@@ -70,8 +72,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             // 主题状态由 Activity 层持有，切换后整个界面即时重组
-            var themeMode by remember { mutableStateOf(ThemeStore.themeMode(context)) }
-            var dynamicColor by remember { mutableStateOf(ThemeStore.dynamicColor(context)) }
+            var themeMode by rememberSaveable { mutableIntStateOf(ThemeStore.themeMode(context)) }
+            var dynamicColor by rememberSaveable { mutableStateOf(ThemeStore.dynamicColor(context)) }
 
             MultiTimeAlarmTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -101,24 +103,31 @@ private fun AlarmApp(
     dynamicColor: Boolean = false,
     onDynamicColorChange: (Boolean) -> Unit = {},
 ) {
-    // 导航状态：列表(null) / 新建(-1) / 编辑(>0)；设置页
-    val editingTaskId = remember { MutableStateFlow<Long?>(null) }
-    val editing by editingTaskId.collectAsState()
+    // 导航状态：列表(null) / 新建(-1) / 编辑(>0)；旋转后保留
+    var editingTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     val allTasks by viewModel.tasks.collectAsState()
     val history by viewModel.history.collectAsState()
-    val alarmTasks = allTasks.filter { !it.data.task.isNap }
-    val napTasks = allTasks.filter { it.data.task.isNap }
+    val countdownTasks by viewModel.countdownTasks.collectAsState()
+    val timerRunning by viewModel.timerRunning.collectAsState()
+    val timerRemaining by viewModel.timerRemaining.collectAsState()
+    // 倒计时任务归「计时」Tab；旧版"小憩"条目已在升级时并入普通闹钟，这里一并展示
+    val alarmTasks = allTasks.filter { !it.data.task.isCountdown }
 
-    var showHistory by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showNapDialog by remember { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showCountdownDialog by rememberSaveable { mutableStateOf(false) }
+    // 不为空时弹窗进入"编辑倒计时"模式；存 id 以便旋转后仍能定位到原任务
+    var countdownEditingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val countdownEditing = countdownEditingId?.let { id ->
+        countdownTasks.firstOrNull { it.data.task.id == id }
+    }
     var alarmListScrolling by remember { mutableStateOf(false) }
-    var napListScrolling by remember { mutableStateOf(false) }
+    var timerScrolling by remember { mutableStateOf(false) }
 
-    // 列表开关：开启时若闹钟已无效（仅一次已过期 / 无可用时间点），直接跳到编辑页让用户修正
+    // 列表开关：开启时若闹钟已无效（单次已过期 / 无可用时间点），直接跳到编辑页让用户修正
     val toggleTaskEnabled: (Long, Boolean) -> Unit = { taskId, enabled ->
         viewModel.toggleTaskEnabled(taskId, enabled) { needEditId ->
-            editingTaskId.value = needEditId
+            editingTaskId = needEditId
         }
     }
 
@@ -126,11 +135,11 @@ private fun AlarmApp(
     val scope = rememberCoroutineScope()
 
     // 系统返回键：历史/设置/编辑页返回到首页，而不是退出应用
-    BackHandler(enabled = showHistory || showSettings || editing != null) {
+    BackHandler(enabled = showHistory || showSettings || editingTaskId != null) {
         when {
             showHistory -> showHistory = false
             showSettings -> showSettings = false
-            else -> editingTaskId.value = null
+            else -> editingTaskId = null
         }
     }
 
@@ -172,12 +181,12 @@ private fun AlarmApp(
         return
     }
 
-    if (editing != null) {
+    if (editingTaskId != null) {
         AlarmEditScreen(
-            taskId = editing?.takeIf { it > 0 },
+            taskId = editingTaskId?.takeIf { it > 0 },
             loadTask = { viewModel.loadTask(it) },
             onSave = { task, times, removed -> viewModel.saveTask(task, times, removed) },
-            onBack = { editingTaskId.value = null },
+            onBack = { editingTaskId = null },
         )
         return
     }
@@ -190,14 +199,17 @@ private fun AlarmApp(
                     hidden = alarmListScrolling,
                     contentDescription = "新建闹钟",
                     containerColor = fabColor,
-                    onClick = { editingTaskId.value = NEW_TASK_ID },
+                    onClick = { editingTaskId = NEW_TASK_ID },
                 )
             } else {
                 ScrollingFab(
-                    hidden = napListScrolling,
-                    contentDescription = "新建小憩",
+                    hidden = timerScrolling,
+                    contentDescription = "创建倒计时",
                     containerColor = fabColor,
-                    onClick = { showNapDialog = true },
+                    onClick = {
+                        countdownEditingId = null
+                        showCountdownDialog = true
+                    },
                 )
             }
         },
@@ -210,7 +222,7 @@ private fun AlarmApp(
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 CategorySwitcher(
-                    labels = listOf("闹钟", "小憩"),
+                    labels = listOf("闹钟", "计时"),
                     selectedIndex = pagerState.currentPage,
                     onSelect = { index ->
                         scope.launch { pagerState.animateScrollToPage(index) }
@@ -242,30 +254,53 @@ private fun AlarmApp(
                         onScrollingChanged = { alarmListScrolling = it },
                         onToggleTask = toggleTaskEnabled,
                         onDeleteTask = viewModel::deleteTask,
-                        onEditTask = { editingTaskId.value = it },
-                        onCreate = { editingTaskId.value = NEW_TASK_ID },
+                        onEditTask = { editingTaskId = it },
+                        onCreate = { editingTaskId = NEW_TASK_ID },
                     )
                 } else {
-                    NapListPage(
-                        naps = napTasks,
-                        onScrollingChanged = { napListScrolling = it },
+                    TimerPage(
+                        countdownTasks = countdownTasks,
+                        running = timerRunning,
+                        remainingMillis = timerRemaining,
+                        onStart = { total -> viewModel.startTimer(total) },
+                        onStop = viewModel::stopTimer,
+                        onReset = viewModel::resetTimer,
+                        onTimeChanged = viewModel::onTimerTimeChanged,
                         onDeleteTask = viewModel::deleteTask,
-                        onEditTask = { editingTaskId.value = it },
-                        onToggleTask = toggleTaskEnabled,
-                        onCreate = { showNapDialog = true },
+                        onEditTask = { item ->
+                            countdownEditingId = item.data.task.id
+                            showCountdownDialog = true
+                        },
+                        onCreate = {
+                            countdownEditingId = null
+                            showCountdownDialog = true
+                        },
+                        onScrollingChanged = { timerScrolling = it },
                     )
                 }
             }
         }
     }
 
-    if (showNapDialog) {
-        NapDialog(
-            onConfirm = { minutes ->
-                showNapDialog = false
-                viewModel.createNapTask(minutes)
+    if (showCountdownDialog) {
+        CountdownCreateDialog(
+            initial = countdownEditing,
+            onDismiss = {
+                showCountdownDialog = false
+                countdownEditingId = null
             },
-            onDismiss = { showNapDialog = false },
+            onConfirm = { name, dateEpochDay, hour, minute, note ->
+                val editing = countdownEditing
+                showCountdownDialog = false
+                countdownEditingId = null
+                if (editing == null) {
+                    viewModel.createCountdownTask(name, dateEpochDay, hour, minute, note)
+                } else {
+                    viewModel.updateCountdownTask(
+                        editing.data.task.id, name, dateEpochDay, hour, minute, note,
+                    )
+                }
+            },
         )
     }
 }
@@ -278,18 +313,16 @@ private fun ScrollingFab(
     containerColor: Color,
     onClick: () -> Unit,
 ) {
-    val alpha by animateFloatAsState(
-        targetValue = if (hidden) 0f else 1f,
-        label = "fabAlpha",
-    )
-    FloatingActionButton(
-        onClick = { if (!hidden) onClick() },
-        modifier = Modifier.alpha(alpha),
-        shape = CircleShape,
-        containerColor = containerColor,
-        // 浅色主色（动态取色的暗色主题）下用深色图标保证可读性
-        contentColor = if (containerColor.luminance() > 0.5f) Color(0xFF1A1C1E) else Color.White,
-    ) {
-        Icon(Icons.Default.Add, contentDescription = contentDescription)
+    // 用可见性而不是透明度：隐藏时按钮不参与点击，避免挡住列表右下角
+    AnimatedVisibility(visible = !hidden, enter = fadeIn(), exit = fadeOut()) {
+        FloatingActionButton(
+            onClick = onClick,
+            shape = CircleShape,
+            containerColor = containerColor,
+            // 浅色主色（动态取色的暗色主题）下用深色图标保证可读性
+            contentColor = if (containerColor.luminance() > 0.5f) Color(0xFF1A1C1E) else Color.White,
+        ) {
+            Icon(Icons.Default.Add, contentDescription = contentDescription)
+        }
     }
 }

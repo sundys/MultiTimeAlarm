@@ -1,5 +1,6 @@
 package com.example.multitimealarm.ui.settings
 
+import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
@@ -52,14 +54,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -82,6 +86,16 @@ fun themeLabel(mode: Int): String = when (mode) {
     THEME_LIGHT -> "浅色"
     THEME_DARK -> "暗色"
     else -> "跟随系统"
+}
+
+private fun openNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure { openAppDetails(context) }
 }
 
 private fun openAppDetails(context: Context) {
@@ -135,6 +149,17 @@ fun SettingsScreen(
         }
         com.example.multitimealarm.util.RingtoneStore.save(context, picked)
         ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
+    }
+
+    var notificationsAllowed by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    // 首次点击走系统授权弹窗；已被永久拒绝时再次点击直接跳到应用通知设置
+    var notificationRequested by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) {
+        notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -213,6 +238,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 batteryIgnoring = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
                 if (Build.VERSION.SDK_INT >= 31) {
                     exactAlarmAllowed = alarmManager.canScheduleExactAlarms()
@@ -314,6 +340,25 @@ fun SettingsScreen(
 
             // ============ 权限 ============
             SettingSection("权限") {
+                SettingItem(
+                    icon = Icons.Filled.Notifications,
+                    iconTint = SettingTint.Blue,
+                    title = "通知权限",
+                    subtitle = if (notificationsAllowed) "闹钟到点会发送通知并弹出响铃页"
+                    else "未授权，闹钟到点将没有提醒，点击前往授权",
+                    value = if (notificationsAllowed) "已允许" else "未允许",
+                    valueColor = if (notificationsAllowed) SettingTint.Green
+                    else MaterialTheme.colorScheme.error,
+                    onClick = {
+                        if (!notificationsAllowed && Build.VERSION.SDK_INT >= 33 && !notificationRequested) {
+                            notificationRequested = true
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            openNotificationSettings(context)
+                        }
+                    },
+                )
+                SettingDivider()
                 // Android 12+ 精确闹钟可能被系统或用户关闭（应用更新后系统还会重新校验），
                 // 关掉之后闹钟只能走非精确通道、可能延迟数分钟
                 if (Build.VERSION.SDK_INT >= 31) {
@@ -444,7 +489,7 @@ fun SettingsScreen(
                     icon = Icons.Filled.Backup,
                     iconTint = SettingTint.Green,
                     title = "备份闹钟",
-                    subtitle = "导出全部闹钟为备份文件",
+                    subtitle = "导出全部闹钟与倒计时任务为备份文件",
                     onClick = {
                         val name = "duoshi_backup_" +
                             java.time.LocalDateTime.now()
@@ -457,7 +502,7 @@ fun SettingsScreen(
                     icon = Icons.Filled.Restore,
                     iconTint = SettingTint.Blue,
                     title = "恢复闹钟",
-                    subtitle = "从备份文件恢复，将覆盖当前全部闹钟",
+                    subtitle = "从备份文件恢复，将覆盖当前全部闹钟与倒计时任务",
                     onClick = {
                         runCatching {
                             restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -470,7 +515,7 @@ fun SettingsScreen(
                     iconTint = MaterialTheme.colorScheme.error,
                     title = "清除全部闹钟",
                     titleColor = MaterialTheme.colorScheme.error,
-                    subtitle = "删除所有闹钟任务及提醒时间，不可恢复",
+                    subtitle = "删除所有闹钟、倒计时任务及提醒时间，不可恢复",
                     onClick = { showClearConfirm = true },
                 )
             }
@@ -600,6 +645,7 @@ fun SettingsScreen(
             downloading = true
             downloadPct = 0
             downloadError = null
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
@@ -607,7 +653,7 @@ fun SettingsScreen(
                             ?: throw IllegalStateException("未找到适合本机的安装包")
                         val file = com.example.multitimealarm.util.UpdateDownloader.downloadApk(
                             context, asset.third, asset.second
-                        ) { pct -> downloadPct = pct }
+                        ) { pct -> mainHandler.post { downloadPct = pct } }
                         file to asset.first
                     }
                 }
@@ -629,8 +675,9 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "一个可设置多个提醒时间的闹钟应用。支持每天 / 按星期 / 每月 / 间隔循环 / 仅一次提醒，" +
-                            "一个闹钟可绑定多个时间点，深度适配国产系统后台管控。",
+                        "一个可设置多个提醒时间的闹钟应用。支持每天 / 按星期 / 每月 / 间隔循环 / 单次提醒，" +
+                            "一个闹钟可绑定多个时间点；「计时」页提供倒计时与带日期的倒计时提醒，" +
+                            "深度适配国产系统后台管控。",
                         fontSize = 14.sp,
                     )
                     Text("当前版本：v$versionName", fontSize = 13.sp)

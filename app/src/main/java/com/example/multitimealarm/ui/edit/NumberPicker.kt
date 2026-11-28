@@ -19,20 +19,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 private val PICKER_ITEM_HEIGHT = 44.dp
-private val PICKER_VISIBLE_ROWS = 3
+private const val DEFAULT_VISIBLE_ROWS = 3
+
+/** 内容复制份数：循环滚动时始终锚定在中段，滑到首尾静默回锚 */
+private const val COPIES = 5
 
 /**
  * 单列数字滚动选择器，中间行即当前值，停下时回报选中的索引。
  *
- * circular = false：普通模式，0..count-1，初始定位到 value。
- * circular = true ：循环模式，内容复制多份并锚定在中段，滑到头自动回绕（23→00、59→00），
- *                   onValueChange 始终回报 count 取模后的真实值。
+ * - 始终循环滚动：内容复制多份并锚定在中段，滑到头自动回绕（23→00、59→00、十二月→正月）。
+ * - 外部修改 [value]（例如编辑页回填、父级重置）时会把对应项滚到中间；
+ *   用户自己滚动产生的值变化已经居中，不会重复滚动。
+ * - [visibleRows] 默认 3（上下各留一行缓冲）；传 1 时只显示当前行。
  */
 @Composable
 fun NumberPickerColumn(
@@ -41,49 +46,61 @@ fun NumberPickerColumn(
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
     label: (Int) -> String = { String.format(java.util.Locale.US, "%02d", it) },
-    circular: Boolean = false,
+    enabled: Boolean = true,
+    visibleRows: Int = DEFAULT_VISIBLE_ROWS,
 ) {
     val listState = rememberLazyListState()
-    val copies = if (circular) 5 else 1
-    val base = if (circular) count * (copies / 2) else 0
+    val base = count * (COPIES / 2)
+    // 只画可见行，上下留 (rows-1)/2 行缓冲，保证选中行落在视口正中
+    val rows = visibleRows.coerceAtLeast(1)
+    val sidePadding = PICKER_ITEM_HEIGHT * ((rows - 1) / 2)
     var initialized by remember { mutableStateOf(false) }
     var reanchoring by remember { mutableStateOf(false) }
 
+    /** 离视口中心最近的项的下标（含副本偏移） */
+    fun centeredIndex(): Int? {
+        val info = listState.layoutInfo
+        if (info.visibleItemsInfo.isEmpty()) return null
+        val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
+        return info.visibleItemsInfo
+            .minByOrNull { abs(it.offset + it.size / 2 - center) }?.index
+    }
+
     // 等对话框完成布局后再滚动定位（首帧测量前滚动会偏移一格）
-    LaunchedEffect(count, circular) {
+    LaunchedEffect(count) {
         androidx.compose.runtime.withFrameNanos { }
         androidx.compose.runtime.withFrameNanos { }
         listState.scrollToItem(value.coerceIn(0, count - 1) + base)
         initialized = true
     }
 
-    // 滚动停下后，回报"离视口中心最近"的项为选中值（初始定位完成前不回报）
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!initialized || listState.isScrollInProgress || reanchoring) return@LaunchedEffect
-        val info = listState.layoutInfo
-        if (info.visibleItemsInfo.isEmpty()) return@LaunchedEffect
-        val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
-        val centered = info.visibleItemsInfo
-            .minByOrNull { abs(it.offset + it.size / 2 - center) }
-            ?.index
-            ?: return@LaunchedEffect
-
-        if (circular) {
-            // 接近首/尾副本时，静默回锚到中段等价位置
-            if (centered < count || centered >= count * (copies - 1)) {
-                reanchoring = true
-                listState.scrollToItem(centered % count + base)
-                reanchoring = false
-            }
-            val realValue = centered % count
-            if (!reanchoring && realValue != value) onValueChange(realValue)
-        } else {
-            if (centered in 0 until count && centered != value) onValueChange(centered)
+    // 外部改值时同步滚动到对应项
+    LaunchedEffect(value, count) {
+        if (!initialized) return@LaunchedEffect
+        val centered = centeredIndex() ?: return@LaunchedEffect
+        val target = value.coerceIn(0, count - 1)
+        if (centered % count != target) {
+            listState.scrollToItem(target + base)
         }
     }
 
-    // 仅显示中间 3 行（上下各留 1 行缓冲），首尾行不显示
-    Box(modifier.height(PICKER_ITEM_HEIGHT * PICKER_VISIBLE_ROWS)) {
+    // 滚动停下后，回报"离视口中心最近"的项为选中值（初始定位完成前不回报）
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!initialized || listState.isScrollInProgress || reanchoring) return@LaunchedEffect
+        val centered = centeredIndex() ?: return@LaunchedEffect
+
+        // 接近首/尾副本时，静默回锚到中段等价位置
+        if (centered < count || centered >= count * (COPIES - 1)) {
+            reanchoring = true
+            listState.scrollToItem(centered % count + base)
+            reanchoring = false
+        }
+        val realValue = centered % count
+        if (!reanchoring && realValue != value) onValueChange(realValue)
+    }
+
+    // 只显示选中的 visibleRows 行（默认 3 行，上下各留 1 行缓冲）
+    Box(modifier.height(PICKER_ITEM_HEIGHT * rows)) {
         // 中间选中行高亮底色
         Box(
             modifier = Modifier
@@ -97,12 +114,15 @@ fun NumberPickerColumn(
         )
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (enabled) 1f else 0.38f),
             flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
-            contentPadding = PaddingValues(vertical = PICKER_ITEM_HEIGHT),
+            contentPadding = PaddingValues(vertical = sidePadding),
             horizontalAlignment = Alignment.CenterHorizontally,
+            userScrollEnabled = enabled,
         ) {
-            items(count * copies) { i ->
+            items(count * COPIES) { i ->
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

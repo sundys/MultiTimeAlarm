@@ -44,13 +44,17 @@ object TimeUtils {
         now: Long = System.currentTimeMillis(),
     ): Long? {
         if (!task.enabled || !time.enabled) return null
-        return when (task.type) {
-            TaskType.DAILY -> nextDaily(now, time)
-            TaskType.WEEKLY -> nextWeekly(now, task.weekdaysMask, time)
-            TaskType.MONTHLY -> nextMonthly(now, task, time)
-            TaskType.INTERVAL -> nextInterval(now, task, time)
-            TaskType.ONCE -> nextOnce(now, task.dateEpochDay, time)
-        }
+        // 备份/旧数据里可能有越界的日期或间隔值，任何计算异常都按"无下一次触发"处理，
+        // 避免一个坏任务把整个列表 Flow 抛崩
+        return runCatching {
+            when (task.type) {
+                TaskType.DAILY -> nextDaily(now, time)
+                TaskType.WEEKLY -> nextWeekly(now, task.weekdaysMask, time)
+                TaskType.MONTHLY -> nextMonthly(now, task, time)
+                TaskType.INTERVAL -> nextInterval(now, task, time)
+                TaskType.ONCE -> nextOnce(now, task.dateEpochDay, time)
+            }
+        }.getOrNull()
     }
 
     private fun calendarAt(now: Long, time: AlarmTimeEntity): Calendar =
@@ -178,16 +182,18 @@ object TimeUtils {
      * 一次性任务下某个时间点的绝对触发时刻（毫秒），忽略任务与时间点的 enabled 开关；
      * 未设置日期时返回 null。
      *
-     * 重新开启已停止的仅一次闹钟时用它判断「日期 ≥ 今天、日期是今天时时间 > 当前时间」：
+     * 重新开启已停止的单次闹钟时用它判断「日期 ≥ 今天、日期是今天时时间 > 当前时间」：
      * 已过去的时间点不能重新启用，一个未来时间点都不剩时应让用户编辑，而不是开启一个无效闹钟。
      */
     fun onceTriggerAt(task: AlarmTaskEntity, time: AlarmTimeEntity): Long? {
         val epochDay = task.dateEpochDay ?: return null
-        val date = LocalDate.ofEpochDay(epochDay)
-        val cal = Calendar.getInstance().apply {
-            set(date.year, date.monthValue - 1, date.dayOfMonth, time.hour, time.minute, time.second)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return cal.timeInMillis
+        return runCatching {
+            val date = LocalDate.ofEpochDay(epochDay)
+            val cal = Calendar.getInstance().apply {
+                set(date.year, date.monthValue - 1, date.dayOfMonth, time.hour, time.minute, time.second)
+                set(Calendar.MILLISECOND, 0)
+            }
+            cal.timeInMillis
+        }.getOrNull()
     }
 }

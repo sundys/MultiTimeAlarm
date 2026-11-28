@@ -73,7 +73,7 @@ private val TYPE_OPTIONS = listOf(
     TaskType.WEEKLY to "按星期",
     TaskType.MONTHLY to "每月",
     TaskType.INTERVAL to "间隔循环",
-    TaskType.ONCE to "仅一次",
+    TaskType.ONCE to "单次",
 )
 
 private fun IntervalUnit.label(): String = when (this) {
@@ -92,7 +92,7 @@ private fun formatTimeText(hour: Int, minute: Int, second: Int): String =
     }
 
 /**
- * 仅一次：已开启的时间点中是否还有未来触发时刻。
+ * 单次：已开启的时间点中是否还有未来触发时刻。
  *
  * 保存条件为「提醒日期 ≥ 今天」，日期是今天时还要求「时间 > 当前时间」，
  * 两者不成立就保存，只会得到保存即失效的无效闹钟，这里统一挡下。
@@ -235,23 +235,8 @@ fun AlarmEditScreen(
                                 errorText = e.message
                                 return@Button
                             }
-                            // 已过日期检查：当月内早于今天的日期视为无效（仅自定义日期时需要）
-                            if (type == TaskType.MONTHLY && !monthLastDay) {
-                                val today = java.time.LocalDate.now()
-                                val maxDay = java.time.YearMonth.now().lengthOfMonth()
-                                val past = monthDays.filter { it < today.dayOfMonth }
-                                val notInMonth = monthDays.filter { it > maxDay }
-                                if (past.isNotEmpty()) {
-                                    monthDaysError = true
-                                    errorText = "日期 ${past.joinToString(",")} 已过期（今天 ${today.dayOfMonth} 号），请重新输入"
-                                    return@Button
-                                }
-                                if (notInMonth.isNotEmpty()) {
-                                    monthDaysError = true
-                                    errorText = "本月只有 $maxDay 天，日期 ${notInMonth.joinToString(",")} 不存在，请重新输入"
-                                    return@Button
-                                }
-                            }
+                            // 不再限制"本月已过/本月没有的日期"：调度会从下个月或下一个有该日期的月份
+                            // 开始提醒（如 11 月 28 日设置 1 号、30 天月设置 31 号都是合法周期闹钟）
                             val monthDay = monthDays.firstOrNull() ?: 0
 
                             // 重复的时间点会导致同一分钟响两次（且续订时第二个会被判为已过而推到次日）
@@ -276,7 +261,7 @@ fun AlarmEditScreen(
                                 type == TaskType.INTERVAL && intervalValue <= 0 -> "间隔数值必须大于 0"
                                 type == TaskType.ONCE && dateEpochDay == null -> "请选择提醒日期"
                                 type == TaskType.ONCE && dateEpochDay?.let { hasFutureOnceTime(it, times) } == false ->
-                                    "仅一次的提醒日期已过或时间早于当前时间，请重新选择日期或时间"
+                                    "单次的提醒日期已过或时间早于当前时间，请重新选择日期或时间"
                                 else -> null
                             }
                             if (validation != null) {
@@ -569,7 +554,7 @@ fun AlarmEditScreen(
                         )
                     }
 
-                    // 仅一次：日期选择
+                    // 单次：日期选择
                     if (type == TaskType.ONCE) {
                         Surface(
                             onClick = { showDatePicker = true },
@@ -668,7 +653,11 @@ fun AlarmEditScreen(
         var pickedMinute by remember { mutableStateOf(editingRow?.minute ?: now.minute) }
         var pickedSecond by remember { mutableStateOf(editingRow?.second ?: 0) }
         AlertDialog(
-            onDismissRequest = { showTimePicker = false },
+            onDismissRequest = {
+                // 编辑既有时间点时也要清掉索引，否则弹窗条件始终成立、点外部/返回关不掉
+                showTimePicker = false
+                editingTimeIndex = null
+            },
             title = {
                 Text(
                     when {
@@ -688,8 +677,7 @@ fun AlarmEditScreen(
                             value = pickedHour, count = 24,
                             onValueChange = { pickedHour = it },
                             modifier = Modifier.width(72.dp),
-                            circular = true,
-                        )
+                                                    )
                         Text("时", style = MaterialTheme.typography.bodySmall)
                     }
                     Text(":", style = MaterialTheme.typography.headlineSmall)
@@ -698,8 +686,7 @@ fun AlarmEditScreen(
                             value = pickedMinute, count = 60,
                             onValueChange = { pickedMinute = it },
                             modifier = Modifier.width(72.dp),
-                            circular = true,
-                        )
+                                                    )
                         Text("分", style = MaterialTheme.typography.bodySmall)
                     }
                     Text(":", style = MaterialTheme.typography.headlineSmall)
@@ -708,8 +695,7 @@ fun AlarmEditScreen(
                             value = pickedSecond, count = 60,
                             onValueChange = { pickedSecond = it },
                             modifier = Modifier.width(72.dp),
-                            circular = true,
-                        )
+                                                    )
                         Text("秒", style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -741,20 +727,17 @@ fun AlarmEditScreen(
         val today = remember { LocalDate.now() }
         val yearBase = 2025
         val yearCount = 2099 - yearBase + 1
-        var pickedYearOffset by remember { mutableStateOf(today.year - yearBase) }
-        var pickedMonth by remember { mutableStateOf(today.monthValue) }
-        var pickedDay by remember {
-            mutableStateOf(dateEpochDay?.let { LocalDate.ofEpochDay(it).dayOfMonth } ?: today.dayOfMonth)
+        // 直接用任务已有日期初始化，避免选择器先按"今天"完成滚动、之后无法跟随状态回填
+        val initial = remember {
+            dateEpochDay?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
         }
-        // 编辑已有任务时定位到已设日期
-        LaunchedEffect(Unit) {
-            dateEpochDay?.let {
-                val d = LocalDate.ofEpochDay(it)
-                if (d.year in yearBase..(yearBase + yearCount - 1)) pickedYearOffset = d.year - yearBase
-                pickedMonth = d.monthValue
-                pickedDay = d.dayOfMonth
-            }
+        var pickedYearOffset by remember {
+            mutableStateOf(
+                ((initial?.year ?: today.year) - yearBase).coerceIn(0, yearCount - 1)
+            )
         }
+        var pickedMonth by remember { mutableStateOf(initial?.monthValue ?: today.monthValue) }
+        var pickedDay by remember { mutableStateOf(initial?.dayOfMonth ?: today.dayOfMonth) }
         val monthLen = remember(pickedYearOffset, pickedMonth) {
             java.time.YearMonth.of(yearBase + pickedYearOffset, pickedMonth).lengthOfMonth()
         }
@@ -777,8 +760,7 @@ fun AlarmEditScreen(
                             onValueChange = { pickedYearOffset = it },
                             modifier = Modifier.width(76.dp),
                             label = { String.format(java.util.Locale.US, "%04d", yearBase + it) },
-                            circular = true,
-                        )
+                                                    )
                         Text("年", style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -788,8 +770,7 @@ fun AlarmEditScreen(
                             onValueChange = { pickedMonth = it + 1 },
                             modifier = Modifier.width(64.dp),
                             label = { String.format(java.util.Locale.US, "%02d", it + 1) },
-                            circular = true,
-                        )
+                                                    )
                         Text("月", style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -799,8 +780,7 @@ fun AlarmEditScreen(
                             onValueChange = { pickedDay = it + 1 },
                             modifier = Modifier.width(64.dp),
                             label = { String.format(java.util.Locale.US, "%02d", it + 1) },
-                            circular = true,
-                        )
+                                                    )
                         Text("日", style = MaterialTheme.typography.bodySmall)
                     }
                 }

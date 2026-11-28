@@ -28,6 +28,12 @@ class MultiTimeAlarmApp : Application() {
             }.onFailure {
                 Log.e("MultiTimeAlarmApp", "启动重调度失败", it)
             }
+            // 冷启动同样兜底恢复倒计时闹钟（进程被杀后 AlarmManager 注册可能已被 ROM 清理）
+            runCatching {
+                com.example.multitimealarm.scheduler.TimerScheduler.restore(this@MultiTimeAlarmApp)
+            }.onFailure {
+                Log.e("MultiTimeAlarmApp", "倒计时恢复失败", it)
+            }
         }
     }
 }

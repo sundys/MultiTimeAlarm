@@ -2,6 +2,8 @@ package com.example.multitimealarm.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * 备份/恢复的纯数据层：只负责「实体 ↔ JSON」的转换与校验，
@@ -14,8 +16,19 @@ object AlarmBackup {
 
     private const val APP_TAG = "MultiTimeAlarm"
 
-    /** 格式版本：v1 无 createdAt，v2 起写入 createdAt */
-    private const val FORMAT_VERSION = 2
+    /** 格式版本：v1 无 createdAt；v2 起写入 createdAt；v3 起写入 isCountdown */
+    private const val FORMAT_VERSION = 3
+
+    /** 允许的日期范围（1900-01-01 ~ 2200-12-31），超出视为损坏数据 */
+    private val MIN_EPOCH_DAY = LocalDate.of(1900, 1, 1).toEpochDay()
+    private val MAX_EPOCH_DAY = LocalDate.of(2200, 12, 31).toEpochDay()
+    private val MIN_TIMESTAMP = LocalDate.of(1900, 1, 1)
+        .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    private val MAX_TIMESTAMP = LocalDate.of(2200, 12, 31)
+        .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    /** 间隔值上限：防止极端值在 plus(...) 时溢出、或生成几十年后的日期 */
+    private const val MAX_INTERVAL = 100_000L
 
     /** 一条待恢复的任务及其时间点（id 均为 0，由数据库重新分配） */
     data class Entry(val task: AlarmTaskEntity, val times: List<AlarmTimeEntity>)
@@ -49,6 +62,7 @@ object AlarmBackup {
             o.put("snoozeMinutes", entry.task.snoozeMinutes)
             o.put("snoozeMaxCount", entry.task.snoozeMaxCount)
             o.put("isNap", entry.task.isNap)
+            o.put("isCountdown", entry.task.isCountdown)
             o.put("note", entry.task.note)
             // createdAt 用于恢复后保持列表顺序；时间点的 snoozeCount 属于"上次响铃后的临时状态"，
             // 有意不备份，恢复后从 0 开始
@@ -116,13 +130,21 @@ object AlarmBackup {
             }
 
             // 旧备份（v1/v2）没有间隔单位：按分钟折算成最合适的 分钟/小时/天
-            val legacyMinutes = o.optLong("intervalMinutes", 0)
+            val legacyMinutes = o.optLong("intervalMinutes", 0).coerceIn(0L, MAX_INTERVAL)
             val derivedInterval = deriveInterval(legacyMinutes)
-            val intervalValue =
+            val intervalValue = (
                 if (o.has("intervalValue")) o.optLong("intervalValue", derivedInterval.first)
                 else derivedInterval.first
+                ).coerceIn(0L, MAX_INTERVAL)
             val intervalUnit = runCatching { IntervalUnit.valueOf(o.optString("intervalUnit")) }
                 .getOrDefault(derivedInterval.second)
+            // 越界日期直接丢弃（当成未设置），否则 LocalDate.ofEpochDay 会在列表计算时抛异常
+            val dateEpochDay = (if (o.has("dateEpochDay")) o.optLong("dateEpochDay") else null)
+                ?.takeIf { it in MIN_EPOCH_DAY..MAX_EPOCH_DAY }
+            // createdAt 是间隔循环的锚点，越界值同样回退到当前时间
+            val createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                .takeIf { it in MIN_TIMESTAMP..MAX_TIMESTAMP }
+                ?: System.currentTimeMillis()
 
             entries.add(
                 Entry(
@@ -131,22 +153,22 @@ object AlarmBackup {
                         name = o.optString("name", "定时提醒"),
                         type = runCatching { TaskType.valueOf(o.getString("type")) }
                             .getOrDefault(TaskType.DAILY),
-                        weekdaysMask = o.optInt("weekdaysMask", 0),
-                        monthDay = o.optInt("monthDay", 0),
+                        weekdaysMask = o.optInt("weekdaysMask", 0) and 0x7F,
+                        monthDay = o.optInt("monthDay", 0).coerceIn(0, 31),
                         monthDays = o.optString("monthDays", ""),
                         monthLastDay = o.optBoolean("monthLastDay", false),
                         intervalMinutes = legacyMinutes,
                         intervalValue = intervalValue,
                         intervalUnit = intervalUnit,
-                        dateEpochDay = if (o.has("dateEpochDay")) o.optLong("dateEpochDay") else null,
+                        dateEpochDay = dateEpochDay,
                         enabled = o.optBoolean("enabled", true),
                         vibrate = o.optBoolean("vibrate", true),
-                        snoozeMinutes = o.optInt("snoozeMinutes", 5),
-                        snoozeMaxCount = o.optInt("snoozeMaxCount", 3),
+                        snoozeMinutes = o.optInt("snoozeMinutes", 5).coerceIn(1, 999),
+                        snoozeMaxCount = o.optInt("snoozeMaxCount", 3).coerceIn(0, 99),
                         isNap = o.optBoolean("isNap", false),
+                        isCountdown = o.optBoolean("isCountdown", false),
                         note = o.optString("note", ""),
-                        // v1 备份没有 createdAt，用当前时间兜底
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        createdAt = createdAt,
                     ),
                     times = times,
                 )

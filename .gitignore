@@ -20,3 +20,6 @@ dbchk.db
 
 # AOSP 源码离线参考（体积大，仅本地查阅）
 AlarmManagerService.java
+
+# 本地数据库备份副本（可能含个人数据，不入库）
+db_backup/

@@ -83,30 +83,41 @@ object UpdateDownloader {
             fileUrl,
         )
         val dir = apkDir(context)
+        dir.mkdirs()
         var lastError: Exception? = null
         for (url in urls) {
-            val file = File(dir, fileName)
+            // 先写临时文件，成功后再改名：进程中途被杀不会留下一个看起来可安装的残缺 APK
+            val target = File(dir, fileName)
+            val temp = File(dir, "$fileName.part")
             try {
                 val conn = open(url, 10000, 60000)
                 val total = conn.contentLengthLong
                 conn.inputStream.use { input ->
-                    file.outputStream().use { out ->
+                    temp.outputStream().use { out ->
                         copyWithProgress(input, out, total, onProgress)
                     }
                 }
-                return file
+                if (total > 0 && temp.length() != total) {
+                    throw IllegalStateException("下载不完整（${temp.length()}/$total）")
+                }
+                if (target.exists()) runCatching { target.delete() }
+                if (!temp.renameTo(target)) {
+                    throw IllegalStateException("保存安装包失败")
+                }
+                return target
             } catch (e: Exception) {
-                // 中途失败删除半截文件，避免换镜像重试后堆积残留
-                runCatching { file.delete() }
+                // 失败删除半截文件，避免换镜像重试后堆积残留
+                runCatching { temp.delete() }
                 lastError = e
             }
         }
         throw lastError ?: IllegalStateException("下载失败")
     }
 
-    /** 专用的安装包目录（应用外部私有目录，无需存储权限） */
+    /** 专用的安装包目录（应用外部私有目录，无需存储权限；与 file_paths.xml 保持同一路径） */
     fun apkDir(context: Context): File =
-        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "updates")
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, "Download")
 
     /** 目录中已有的安装包，按修改时间倒序 */
     fun listApks(context: Context): List<File> {
@@ -114,11 +125,18 @@ object UpdateDownloader {
         return files?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
 
+    /** 删除下载中断留下的 .part 临时文件 */
+    private fun deletePartialFiles(context: Context) {
+        apkDir(context).listFiles { f -> f.isFile && f.name.endsWith(".part", ignoreCase = true) }
+            ?.forEach { runCatching { it.delete() } }
+    }
+
     /**
      * 只保留 [keep] 这一个安装包，其余全部删除。
      * 用于「下载前清空」以及「安装完成后清理」，避免专用目录里堆积多个版本占用空间。
      */
     fun cleanupOldApks(context: Context, keep: File?) {
+        deletePartialFiles(context)
         listApks(context).forEach { file ->
             if (file != keep && file.absolutePath != keep?.absolutePath) {
                 runCatching { file.delete() }
@@ -133,6 +151,7 @@ object UpdateDownloader {
      * 只靠设置页扫描会漏掉清理。
      */
     fun cleanupInstalledApks(context: Context) {
+        deletePartialFiles(context)
         val current = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull()
@@ -152,6 +171,7 @@ object UpdateDownloader {
      * 而不是重新下载。
      */
     fun findPendingApk(context: Context, currentVersion: String?): File? {
+        deletePartialFiles(context)
         val files = listApks(context)
         val pendingName = pickPendingFileName(files.map { it.name }, currentVersion)
         val pending = files.firstOrNull { it.name == pendingName }
@@ -205,11 +225,11 @@ object UpdateDownloader {
             true
         }.getOrDefault(false)
 
-    /** 调起系统安装器安装 APK（未授权时由调用方先引导授权） */
+    /** 调起系统安装器安装 APK（未授权时由调用方先引导授权）；路径不在 FileProvider 白名单内时静默放弃 */
     fun installApk(context: Context, file: File) {
-        val uri = FileProvider.getUriForFile(
-            context, "${context.packageName}.fileprovider", file,
-        )
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: return
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
         // 优先标准安装动作；个别 ROM 移除了该处理器时回退到通用查看动作
         val launched = runCatching {
@@ -248,15 +268,6 @@ object UpdateDownloader {
     /** 版本比较：a > b 返回 true（按数值段比较） */
     fun isNewerVersion(a: String, b: String): Boolean =
         compareVersionParts(versionParts(a), versionParts(b)) > 0
-
-    /**
-     * 安装是否已完成（可清理安装包）：当前版本已达到下载的目标版本。
-     * 用户取消安装时当前版本低于目标版本，返回 false，保留安装包以便重试。
-     */
-    fun installFinished(targetTag: String?, currentVersion: String?): Boolean {
-        if (targetTag.isNullOrBlank() || currentVersion.isNullOrBlank()) return false
-        return !isNewerVersion(targetTag.removePrefix("v").trim(), currentVersion.trim())
-    }
 
     private fun open(url: String, connectTimeout: Int, readTimeout: Int): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection

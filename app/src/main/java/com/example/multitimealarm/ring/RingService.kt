@@ -1,5 +1,6 @@
 package com.example.multitimealarm.ring
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.Service
 import android.content.Context
@@ -46,6 +47,7 @@ class RingService : Service() {
         const val EXTRA_SNOOZE_MAX_COUNT = "snooze_max_count"
         const val EXTRA_SNOOZE_COUNT = "snooze_count"
         const val EXTRA_TASK_NOTE = "task_note"
+        const val EXTRA_VIBRATE = "vibrate"
 
         @Volatile
         var isRinging: Boolean = false
@@ -64,6 +66,7 @@ class RingService : Service() {
             task.snoozeMaxCount,
             snoozeCount,
             task.note,
+            task.vibrate,
         )
 
         /** @return 前台服务是否成功启动；失败时调用方应降级为普通通知，避免闹钟彻底静默 */
@@ -75,6 +78,7 @@ class RingService : Service() {
             snoozeMaxCount: Int,
             snoozeCount: Int,
             note: String = "",
+            vibrate: Boolean = true,
         ): Boolean {
             val intent = Intent(context, RingService::class.java).apply {
                 putExtra(EXTRA_TIME_ID, timeId)
@@ -83,13 +87,11 @@ class RingService : Service() {
                 putExtra(EXTRA_SNOOZE_MAX_COUNT, snoozeMaxCount)
                 putExtra(EXTRA_SNOOZE_COUNT, snoozeCount)
                 putExtra(EXTRA_TASK_NOTE, note)
+                putExtra(EXTRA_VIBRATE, vibrate)
             }
             return try {
-                if (Build.VERSION.SDK_INT >= 26) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                // minSdk 26：直接用前台服务启动接口
+                context.startForegroundService(intent)
                 true
             } catch (e: Exception) {
                 // Android 12+ 后台启动前台服务受限、部分 ROM 也会直接拒绝
@@ -116,6 +118,7 @@ class RingService : Service() {
     private var lastNote = ""
     private var lastSnoozeMinutes = 5
     private var lastSnoozeMaxCount = 3
+    private var lastVibrate = true
 
     private val timeoutRunnable = Runnable {
         showMissedNotification()
@@ -137,6 +140,7 @@ class RingService : Service() {
         val snoozeMaxCount = intent?.getIntExtra(EXTRA_SNOOZE_MAX_COUNT, 3) ?: 3
         val snoozeCount = intent?.getIntExtra(EXTRA_SNOOZE_COUNT, 0) ?: 0
         val note = intent?.getStringExtra(EXTRA_TASK_NOTE).orEmpty()
+        val vibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true
 
         // 记录本次响铃信息，供超时后的"错过闹钟"通知使用
         lastTimeId = timeId
@@ -144,9 +148,12 @@ class RingService : Service() {
         lastNote = note
         lastSnoozeMinutes = snoozeMinutes
         lastSnoozeMaxCount = snoozeMaxCount
+        lastVibrate = vibrate
 
-        startAsForeground(taskName, note, timeId, snoozeMinutes, snoozeMaxCount, snoozeCount)
-        startRing()
+        startAsForeground(
+            taskName, note, timeId, snoozeMinutes, snoozeMaxCount, snoozeCount, vibrate,
+        )
+        startRing(vibrate)
 
         // 超时未处理自动停止响铃
         handler.removeCallbacks(timeoutRunnable)
@@ -163,9 +170,10 @@ class RingService : Service() {
         snoozeMinutes: Int,
         snoozeMaxCount: Int,
         snoozeCount: Int,
+        vibrate: Boolean,
     ) {
         val fullScreenIntent = RingActivity.intent(
-            this, timeId, taskName, snoozeMinutes, snoozeMaxCount, snoozeCount, note
+            this, timeId, taskName, snoozeMinutes, snoozeMaxCount, snoozeCount, note, vibrate,
         )
         val contentPi = android.app.PendingIntent.getActivity(
             this,
@@ -194,7 +202,7 @@ class RingService : Service() {
         }
     }
 
-    private fun startRing() {
+    private fun startRing(enableVibration: Boolean) {
         // 已经创建过就不再新建：prepareAsync 尚未就绪时 isPlaying 仍为 false，
         // 只用 isPlaying 判断会重复创建 MediaPlayer（双份铃声且旧实例永不释放）
         if (mediaPlayer != null) return
@@ -224,29 +232,26 @@ class RingService : Service() {
                 runCatching { player.release() }
             }
         }
-        // 静音设置或铃声不可用时仅振动
+        // 任务关闭了振动时只播放铃声
+        if (!enableVibration) return
         vibrator = resolveVibrator()
         vibrator?.let { v ->
             val pattern = longArrayOf(0, 600, 400)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createWaveform(pattern, 0))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(pattern, 0)
-            }
+            v.vibrate(VibrationEffect.createWaveform(pattern, 0))
         }
     }
 
     /** 响铃超时：换一条常驻可点击的通知，避免铃声和通知一起消失、用户毫无察觉 */
+    @SuppressLint("MissingPermission")
     private fun showMissedNotification() {
         val manager = androidx.core.app.NotificationManagerCompat.from(this)
-        if (!manager.areNotificationsEnabled()) return
+        if (!canPostNotifications()) return
         val contentIntent = android.app.PendingIntent.getActivity(
             this,
             MISSED_NOTIFICATION_ID,
             RingActivity.intent(
                 this, lastTimeId, lastTaskName,
-                lastSnoozeMinutes, lastSnoozeMaxCount, 0, lastNote,
+                lastSnoozeMinutes, lastSnoozeMaxCount, 0, lastNote, lastVibrate,
             ),
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                 android.app.PendingIntent.FLAG_IMMUTABLE,
@@ -261,6 +266,18 @@ class RingService : Service() {
             .setAutoCancel(true)
             .build()
         runCatching { manager.notify(MISSED_NOTIFICATION_ID, notification) }
+    }
+
+    /** 通知权限是否可用（Android 13+ 需 POST_NOTIFICATIONS） */
+    private fun canPostNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
     }
 
     private fun resolveVibrator(): Vibrator? =

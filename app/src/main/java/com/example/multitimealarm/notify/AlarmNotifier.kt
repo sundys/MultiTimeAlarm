@@ -1,6 +1,7 @@
 package com.example.multitimealarm.notify
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -19,7 +20,6 @@ import com.example.multitimealarm.ring.RingActivity
 object AlarmNotifier {
 
     private const val CHANNEL_ID = "alarm_ring"
-    private const val NOTIFICATION_ID = 1001
     /** 前台服务启动失败时的兜底通知 id（与 RingService 的响铃/错过通知错开） */
     private const val FALLBACK_NOTIFICATION_ID = 1003
 
@@ -58,20 +58,22 @@ object AlarmNotifier {
         if (!started) postFallbackRingNotification(context, task, time)
     }
 
-    /** 前台服务启动失败时的兜底通知 */
+    /** 前台服务启动失败时的兜底通知（权限已在 canPostNotifications 中显式检查） */
+    @SuppressLint("MissingPermission")
     private fun postFallbackRingNotification(
         context: Context,
         task: AlarmTaskEntity,
         time: AlarmTimeEntity,
     ) {
         val manager = NotificationManagerCompat.from(context)
-        if (!manager.areNotificationsEnabled()) return
+        if (!canPostNotifications(context)) return
         val contentIntent = PendingIntent.getActivity(
             context,
             time.id.toInt(),
             ringActivityIntent(
                 context, time.id, task.name,
-                task.snoozeMinutes, task.snoozeMaxCount, time.snoozeCount, task.note,
+                task.snoozeMinutes, task.snoozeMaxCount, time.snoozeCount,
+                task.note, task.vibrate,
             ),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -87,6 +89,17 @@ object AlarmNotifier {
         runCatching { manager.notify(FALLBACK_NOTIFICATION_ID, notification) }
     }
 
+    private fun canPostNotifications(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
     fun ringActivityIntent(
         context: Context,
         timeId: Long,
@@ -95,6 +108,7 @@ object AlarmNotifier {
         snoozeMaxCount: Int = 3,
         snoozeCount: Int = 0,
         note: String = "",
+        vibrate: Boolean = true,
     ): Intent = Intent(context, RingActivity::class.java).apply {
         putExtra(RingActivity.EXTRA_TIME_ID, timeId)
         putExtra(RingActivity.EXTRA_TASK_NAME, taskName)
@@ -102,10 +116,12 @@ object AlarmNotifier {
         putExtra(RingActivity.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
         putExtra(RingActivity.EXTRA_SNOOZE_MAX_COUNT, snoozeMaxCount)
         putExtra(RingActivity.EXTRA_SNOOZE_COUNT, snoozeCount)
+        putExtra(RingActivity.EXTRA_VIBRATE, vibrate)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    /** 取消兜底通知（前台服务通知由 RingService 自己管理） */
     fun cancel(context: Context) {
-        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+        NotificationManagerCompat.from(context).cancel(FALLBACK_NOTIFICATION_ID)
     }
 }

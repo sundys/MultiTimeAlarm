@@ -77,6 +77,7 @@ class RingActivity : ComponentActivity() {
         const val EXTRA_SNOOZE_MINUTES = "extra_snooze_minutes"
         const val EXTRA_SNOOZE_MAX_COUNT = "extra_snooze_max_count" // 0 = 不限次数
         const val EXTRA_SNOOZE_COUNT = "extra_snooze_count"
+        const val EXTRA_VIBRATE = "extra_vibrate"
 
         fun intent(
             context: Context,
@@ -86,6 +87,7 @@ class RingActivity : ComponentActivity() {
             snoozeMaxCount: Int = 3,
             snoozeCount: Int = 0,
             note: String = "",
+            vibrate: Boolean = true,
         ): Intent = Intent(context, RingActivity::class.java).apply {
             putExtra(EXTRA_TIME_ID, timeId)
             putExtra(EXTRA_TASK_NAME, taskName)
@@ -93,6 +95,7 @@ class RingActivity : ComponentActivity() {
             putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes)
             putExtra(EXTRA_SNOOZE_MAX_COUNT, snoozeMaxCount)
             putExtra(EXTRA_SNOOZE_COUNT, snoozeCount)
+            putExtra(EXTRA_VIBRATE, vibrate)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
@@ -106,6 +109,7 @@ class RingActivity : ComponentActivity() {
             snoozeMinutes = 5,
             snoozeMaxCount = 3,
             snoozeCount = 0,
+            vibrate = true,
         )
     )
 
@@ -116,6 +120,7 @@ class RingActivity : ComponentActivity() {
         val snoozeMinutes: Int,
         val snoozeMaxCount: Int,
         val snoozeCount: Int,
+        val vibrate: Boolean,
     )
 
     private fun readRingInfo(intent: Intent?): RingInfo = RingInfo(
@@ -125,6 +130,7 @@ class RingActivity : ComponentActivity() {
         snoozeMinutes = intent?.getIntExtra(EXTRA_SNOOZE_MINUTES, 5) ?: 5,
         snoozeMaxCount = intent?.getIntExtra(EXTRA_SNOOZE_MAX_COUNT, 3) ?: 3,
         snoozeCount = intent?.getIntExtra(EXTRA_SNOOZE_COUNT, 0) ?: 0,
+        vibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true,
     )
 
     /** 从通知点入而服务已超时停止时，重新开始响铃 */
@@ -132,7 +138,7 @@ class RingActivity : ComponentActivity() {
         if (!RingService.isRinging && info.timeId > 0) {
             RingService.start(
                 this, info.timeId, info.taskName, info.snoozeMinutes,
-                info.snoozeMaxCount, info.snoozeCount, info.note,
+                info.snoozeMaxCount, info.snoozeCount, info.note, info.vibrate,
             )
         }
     }
@@ -140,8 +146,15 @@ class RingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setTurnScreenOn(true)
+        } else {
+            // API 26：setTurnScreenOn 尚不存在，用窗口标志实现同样的效果
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
         }
         AlarmNotifier.cancel(this)
         ringInfo = readRingInfo(intent)
@@ -174,7 +187,9 @@ class RingActivity : ComponentActivity() {
                 taskName = info.taskName,
                 note = info.note,
                 snoozeMinutes = info.snoozeMinutes,
-                snoozeAvailable = info.snoozeMaxCount == 0 || info.snoozeCount < info.snoozeMaxCount,
+                // 倒计时提醒（timeId = 0）没有可续期的任务，不提供贪睡
+                snoozeAvailable = info.timeId > 0 &&
+                    (info.snoozeMaxCount == 0 || info.snoozeCount < info.snoozeMaxCount),
                 snoozeHint = if (info.snoozeMaxCount == 0) {
                     "第 ${info.snoozeCount + 1} 次"
                 } else {
@@ -195,11 +210,14 @@ class RingActivity : ComponentActivity() {
 
     /** 记录贪睡次数并按任务配置的间隔追加一次触发 */
     private fun snooze(timeId: Long, minutes: Int, currentCount: Int) {
-        AlarmScheduler.snooze(this, timeId, minutes.toLong())
-        lifecycleScope.launch(Dispatchers.IO) {
-            AppDatabase.getInstance(applicationContext).alarmDao()
-                .setSnoozeCount(timeId, currentCount + 1)
-        }
+        runCatching { AlarmScheduler.snooze(this, timeId, minutes.toLong()) }
+            .onSuccess {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    AppDatabase.getInstance(applicationContext).alarmDao()
+                        .setSnoozeCount(timeId, currentCount + 1)
+                }
+            }
+            .onFailure { android.util.Log.w("RingActivity", "贪睡调度失败", it) }
     }
 }
 

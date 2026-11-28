@@ -8,6 +8,7 @@ import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.data.TaskWithTimes
 import org.json.JSONException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,6 +29,7 @@ class AlarmBackupTest {
         dateEpochDay: Long? = null,
         enabled: Boolean = true,
         isNap: Boolean = false,
+        isCountdown: Boolean = false,
         note: String = "",
         snoozeMinutes: Int = 5,
         snoozeMaxCount: Int = 3,
@@ -37,7 +39,8 @@ class AlarmBackupTest {
         monthLastDay = monthLastDay,
         intervalMinutes = intervalMinutes, intervalValue = intervalValue, intervalUnit = intervalUnit,
         dateEpochDay = dateEpochDay, enabled = enabled,
-        isNap = isNap, note = note, snoozeMinutes = snoozeMinutes, snoozeMaxCount = snoozeMaxCount,
+        isNap = isNap, isCountdown = isCountdown,
+        note = note, snoozeMinutes = snoozeMinutes, snoozeMaxCount = snoozeMaxCount,
         createdAt = createdAt,
     )
 
@@ -54,10 +57,17 @@ class AlarmBackupTest {
                 listOf(time(9, 0)),
             ),
             TaskWithTimes(task("小憩 10 分钟", type = TaskType.ONCE, isNap = true, dateEpochDay = 20_600L), listOf(time(0, 5))),
+            TaskWithTimes(
+                task(
+                    "考试倒计时", type = TaskType.ONCE, isCountdown = true,
+                    dateEpochDay = 20_700L, note = "农历丙午年十月廿八",
+                ),
+                listOf(time(9, 0)),
+            ),
         )
 
         val decoded = AlarmBackup.decode(AlarmBackup.encode(source))
-        assertEquals(4, decoded.count)
+        assertEquals(5, decoded.count)
 
         val first = decoded.entries[0]
         assertEquals("吃药提醒", first.task.name)
@@ -79,6 +89,12 @@ class AlarmBackupTest {
         val nap = decoded.entries[3]
         assertTrue(nap.task.isNap)
         assertEquals(20_600L, nap.task.dateEpochDay)
+
+        val countdown = decoded.entries[4]
+        assertTrue(countdown.task.isCountdown)
+        assertEquals(TaskType.ONCE, countdown.task.type)
+        assertEquals("农历丙午年十月廿八", countdown.task.note)
+        assertEquals(20_700L, countdown.task.dateEpochDay)
     }
 
     @Test
@@ -142,5 +158,27 @@ class AlarmBackupTest {
         val decoded = AlarmBackup.decode("""{"tasks":[]}""")
         assertEquals(0, decoded.count)
         assertEquals(0, decoded.skippedTasks)
+    }
+
+    @Test
+    fun `out of range fields are sanitized on decode`() {
+        val json = """{"tasks":[
+            {"name":"x","type":"ONCE","dateEpochDay":9223372036854775807,
+             "createdAt":9223372036854775807,"times":[{"hour":8,"minute":0}]},
+            {"name":"y","type":"INTERVAL","intervalValue":999999999999,
+             "weekdaysMask":255,"snoozeMinutes":-5,"snoozeMaxCount":1000,
+             "times":[{"hour":8,"minute":0}]}
+        ]}"""
+        val decoded = AlarmBackup.decode(json)
+        val brokenDate = decoded.entries[0].task
+        assertNull(brokenDate.dateEpochDay)
+        // createdAt 回退到"当前时间"，不会保留极端值
+        assertTrue(brokenDate.createdAt < 4_102_444_800_000L)
+
+        val interval = decoded.entries[1].task
+        assertEquals(100_000L, interval.intervalValue)
+        assertEquals(0x7F, interval.weekdaysMask)
+        assertEquals(1, interval.snoozeMinutes)
+        assertEquals(99, interval.snoozeMaxCount)
     }
 }

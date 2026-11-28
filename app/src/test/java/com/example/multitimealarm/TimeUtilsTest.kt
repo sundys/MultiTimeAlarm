@@ -62,7 +62,7 @@ class TimeUtilsTest {
         assertNull(next)
     }
 
-    // 一.2 重新开启已停止的仅一次闹钟：按「日期 + 时间」判断是否还有未来触发时刻
+    // 一.2 重新开启已停止的单次闹钟：按「日期 + 时间」判断是否还有未来触发时刻
     @Test
     fun `onceTriggerAt returns absolute time on the task date`() {
         val t = task(TaskType.ONCE, dateEpochDay = LocalDate.of(2026, 8, 29).toEpochDay())
@@ -82,6 +82,16 @@ class TimeUtilsTest {
     fun `onceTriggerAt without date returns null`() {
         val t = task(TaskType.ONCE, dateEpochDay = null)
         assertNull(TimeUtils.onceTriggerAt(t, time(8, 0)))
+    }
+
+    // 备份/损坏数据里的越界日期不能把列表计算抛崩：统一按"无触发时刻"处理
+    @Test
+    fun `out of range epoch day returns null instead of throwing`() {
+        for (bad in listOf(Long.MIN_VALUE, Long.MAX_VALUE)) {
+            val t = task(TaskType.ONCE, dateEpochDay = bad)
+            assertNull(TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 29, 10, 0)))
+            assertNull(TimeUtils.onceTriggerAt(t, time(8, 0)))
+        }
     }
 
     // 二.1 每日提醒

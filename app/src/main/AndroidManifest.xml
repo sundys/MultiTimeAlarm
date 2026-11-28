@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 检测更新需要联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- 悬浮窗：ColorOS 等国产 ROM 的"后台弹窗"管控依据，授权后到点才能直接弹出响铃页 -->
@@ -46,6 +46,7 @@
             android:exported="false"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            tools:targetApi="o_mr1"
             android:excludeFromRecents="true"
             android:launchMode="singleInstance" />
 
@@ -56,6 +57,11 @@
 
         <receiver
             android:name=".scheduler.AlarmReceiver"
+            android:exported="false" />
+
+        <!-- 计时 Tab 倒计时到点入口 -->
+        <receiver
+            android:name=".scheduler.TimerReceiver"
             android:exported="false" />
 
         <!-- 系统事件重调度：开机、App 更新（更新会清空本包全部闹钟）、时区与系统时间变更 -->

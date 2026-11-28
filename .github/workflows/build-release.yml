@@ -26,6 +26,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # 单测与 lint 先跑：lint 的 error 级问题直接阻断发布
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Lint
+        run: ./gradlew lintDebug --no-daemon
+
       # 从 Secrets 解码 keystore（未配置时跳过，release 包将不签名）
       - name: Restore signing keystore
         env:
@@ -45,6 +52,15 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
+
+      # Room 的导出 schema 必须与实体一致并入库，迁移校验才有依据
+      - name: Verify Room schema is committed
+        run: |
+          if [ -n "$(git status --porcelain -- app/schemas)" ]; then
+            echo "app/schemas 有未提交的变更，请提交后再发版"
+            git status --short -- app/schemas
+            exit 1
+          fi
 
       # 仅发布 arm64-v8a / armeabi-v7a 正式签名包
       - name: Collect artifacts

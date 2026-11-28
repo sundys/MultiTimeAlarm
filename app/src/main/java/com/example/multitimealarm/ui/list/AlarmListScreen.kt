@@ -21,14 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlarmAdd
-import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,29 +64,6 @@ fun AlarmListPage(
         emptyIcon = Icons.Filled.AlarmAdd,
         emptyHint = "还没有闹钟\n一个闹钟可以设置多个提醒时间，到点分别提醒",
         emptyAction = "新建闹钟",
-        onCreate = onCreate,
-        onScrollingChanged = onScrollingChanged,
-        onToggleTask = onToggleTask,
-        onDeleteTask = onDeleteTask,
-        onEditTask = onEditTask,
-    )
-}
-
-/** 小憩 Tab：展示小憩条目 */
-@Composable
-fun NapListPage(
-    naps: List<TaskListItem>,
-    onScrollingChanged: (Boolean) -> Unit,
-    onDeleteTask: (Long) -> Unit,
-    onEditTask: (Long) -> Unit,
-    onToggleTask: (Long, Boolean) -> Unit,
-    onCreate: () -> Unit,
-) {
-    TaskListContent(
-        tasks = naps,
-        emptyIcon = Icons.Filled.Bedtime,
-        emptyHint = "还没有小憩\n定个 N 分钟后的倒计时，到点响铃",
-        emptyAction = "新建小憩",
         onCreate = onCreate,
         onScrollingChanged = onScrollingChanged,
         onToggleTask = onToggleTask,
@@ -355,69 +329,7 @@ private fun typeText(item: TaskWithTimes): String = when (item.task.type) {
         }
         "每${item.task.intervalValue}$unitLabel"
     }
-    com.example.multitimealarm.data.TaskType.ONCE -> "仅一次"
-}
-
-/** 小憩倒计时选择对话框 */
-@Composable
-fun NapDialog(
-    onConfirm: (Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var customText by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<Int?>(10) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("小憩倒计时") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("多久之后响铃？", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(5, 10, 20).forEach { minutes ->
-                        FilterChip(
-                            selected = selected == minutes,
-                            onClick = {
-                                selected = minutes
-                                customText = ""
-                            },
-                            label = { Text("$minutes 分钟") },
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(30, 60).forEach { minutes ->
-                        FilterChip(
-                            selected = selected == minutes,
-                            onClick = {
-                                selected = minutes
-                                customText = ""
-                            },
-                            label = { Text("$minutes 分钟") },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = customText,
-                    onValueChange = {
-                        customText = it.filter(Char::isDigit).take(4)
-                        selected = null
-                    },
-                    label = { Text("自定义（分钟）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val minutes = (selected ?: customText.toIntOrNull()) ?: return@TextButton
-                if (minutes > 0) onConfirm(minutes)
-            }) { Text("开始小憩") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+    com.example.multitimealarm.data.TaskType.ONCE -> "单次"
 }
 
 /** 长按删除确认对话框 */

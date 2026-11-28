@@ -84,7 +84,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 context.startActivity(
                     AlarmNotifier.ringActivityIntent(
                         context, timeId, task.name,
-                        task.snoozeMinutes, task.snoozeMaxCount, 0,
+                        task.snoozeMinutes, task.snoozeMaxCount, 0, task.note, task.vibrate,
                     )
                 )
             }

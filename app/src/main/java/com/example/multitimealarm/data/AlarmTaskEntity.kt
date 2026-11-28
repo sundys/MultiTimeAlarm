@@ -3,7 +3,7 @@ package com.example.multitimealarm.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-/** 任务类型：每日 / 按星期 / 每月 / 间隔循环 / 仅一次 */
+/** 任务类型：每日 / 按星期 / 每月 / 间隔循环 / 单次 */
 enum class TaskType { DAILY, WEEKLY, MONTHLY, INTERVAL, ONCE }
 
 /** 间隔循环的单位；天/月按日历计算（月份天数不固定） */
@@ -46,8 +46,10 @@ data class AlarmTaskEntity(
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 5,
     val snoozeMaxCount: Int = 3,
-    /** 小憩条目：首页归入"小憩"Tab 展示 */
+    /** 小憩条目（已废弃）：旧版"小憩"功能已移除，升级时统一并入普通闹钟 */
     val isNap: Boolean = false,
+    /** 倒计时任务：在「计时」Tab 展示，按指定日期时间提醒一次 */
+    val isCountdown: Boolean = false,
     /** 闹钟备注 */
     val note: String = "",
     val createdAt: Long = System.currentTimeMillis(),

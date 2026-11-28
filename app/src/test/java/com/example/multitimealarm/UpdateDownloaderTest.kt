@@ -26,22 +26,6 @@ class UpdateDownloaderTest {
     }
 
     @Test
-    fun installFinished_trueWhenCurrentReachesTarget() {
-        assertTrue(UpdateDownloader.installFinished("v1.1.8", "1.1.8"))
-        assertTrue(UpdateDownloader.installFinished("v1.1.8", "1.2.0"))
-        assertTrue(UpdateDownloader.installFinished("1.1.8", "1.1.8"))
-    }
-
-    @Test
-    fun installFinished_falseWhenInstallCanceledOrMissing() {
-        // 用户取消安装：当前版本仍低于目标版本，保留安装包
-        assertFalse(UpdateDownloader.installFinished("v1.1.8", "1.1.7"))
-        assertFalse(UpdateDownloader.installFinished(null, "1.1.8"))
-        assertFalse(UpdateDownloader.installFinished("v1.1.8", null))
-        assertFalse(UpdateDownloader.installFinished("", ""))
-    }
-
-    @Test
     fun versionFromFileName_parsesReleaseAssetNames() {
         assertEquals("1.2.2", UpdateDownloader.versionFromFileName("MultiTimeAlarm-v1.2.2-arm64-v8a.apk"))
         assertEquals("1.2.2", UpdateDownloader.versionFromFileName("MultiTimeAlarm-1.2.2-arm64-v8a.apk"))

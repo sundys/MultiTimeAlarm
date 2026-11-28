@@ -55,19 +55,16 @@ class AlarmRepository(context: Context) {
         AlarmScheduler.rescheduleTask(appContext, task.id)
     }
 
-    suspend fun setTaskEnabled(taskId: Long, enabled: Boolean) {
-        dao.setTaskEnabled(taskId, enabled)
-        if (enabled) {
-            AlarmScheduler.rescheduleTask(appContext, taskId)
-        } else {
-            AlarmScheduler.cancelTask(appContext, taskId)
-        }
+    /** 关闭任务并取消它的全部系统闹钟（开启走 [enableTask]，需要先做可用性校验） */
+    suspend fun disableTask(taskId: Long) {
+        dao.setTaskEnabled(taskId, false)
+        AlarmScheduler.cancelTask(appContext, taskId)
     }
 
     /**
      * 从「已停止」列表重新开启任务，并同时恢复它的时间点：
      *
-     * - 仅一次：只有还存在晚于当前时刻的时间点时才开启，已过去的时间点保持关闭。
+     * - 单次：只有还存在晚于当前时刻的时间点时才开启，已过去的时间点保持关闭。
      *   日期早于今天、或日期是今天但时间都已过去时返回 false，由调用方引导用户编辑，
      *   避免开启一个永远不会响的无效闹钟。
      * - 其他类型：任务与时间点一起开启（默认全部开启），避免"任务开着、时间点全关"的无效闹钟。
@@ -101,6 +98,40 @@ class AlarmRepository(context: Context) {
         return true
     }
 
+    /**
+     * 更新倒计时任务（计时 Tab 的编辑入口）：改名称 / 日期 / 时间 / 农历备注，
+     * 并重新启用该任务，让它按新的日期时间提醒一次。
+     */
+    suspend fun updateCountdownTask(
+        taskId: Long,
+        name: String,
+        dateEpochDay: Long,
+        hour: Int,
+        minute: Int,
+        note: String,
+    ) {
+        val entry = dao.getTaskWithTimes(taskId) ?: return
+        val updatedTask = entry.task.copy(
+            name = name,
+            type = TaskType.ONCE,
+            dateEpochDay = dateEpochDay,
+            note = note,
+            enabled = true,
+        )
+        val firstTime = entry.times.minByOrNull { it.hour * 3600 + it.minute * 60 + it.second }
+        db.withTransaction {
+            dao.updateTask(updatedTask)
+            // 倒计时任务只有一个时间点；异常数据里的多余时间点先删掉，避免更新时撞唯一索引
+            entry.times.filter { it.id != firstTime?.id }.forEach { dao.deleteTimeById(it.id) }
+            if (firstTime != null) {
+                dao.updateTime(firstTime.copy(hour = hour, minute = minute, second = 0, enabled = true))
+            } else {
+                dao.insertTime(AlarmTimeEntity(taskId = taskId, hour = hour, minute = minute))
+            }
+        }
+        AlarmScheduler.rescheduleTask(appContext, taskId)
+    }
+
     suspend fun deleteTask(taskId: Long) {
         AlarmScheduler.cancelTask(appContext, taskId)
         val taskWithTimes = dao.getTaskWithTimes(taskId) ?: return
@@ -111,6 +142,9 @@ class AlarmRepository(context: Context) {
     suspend fun deleteAll(): Int {
         val all = dao.getAllTasks()
         all.forEach { AlarmScheduler.cancelTask(appContext, it.task.id) }
+        // 计时器不属于数据库里的闹钟，但「清除全部」同样应该让它停下来
+        com.example.multitimealarm.scheduler.TimerScheduler.cancel(appContext)
+        com.example.multitimealarm.util.TimerStore.clear(appContext)
         dao.deleteAllTasks()
         Log.i("AlarmRepository", "已清除全部闹钟（${all.size} 个）")
         return all.size
