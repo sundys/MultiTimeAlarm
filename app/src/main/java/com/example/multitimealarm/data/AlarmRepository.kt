@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
 import com.example.multitimealarm.scheduler.AlarmScheduler
+import com.example.multitimealarm.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -61,6 +62,43 @@ class AlarmRepository(context: Context) {
         } else {
             AlarmScheduler.cancelTask(appContext, taskId)
         }
+    }
+
+    /**
+     * 从「已停止」列表重新开启任务，并同时恢复它的时间点：
+     *
+     * - 仅一次：只有还存在晚于当前时刻的时间点时才开启，已过去的时间点保持关闭。
+     *   日期早于今天、或日期是今天但时间都已过去时返回 false，由调用方引导用户编辑，
+     *   避免开启一个永远不会响的无效闹钟。
+     * - 其他类型：任务与时间点一起开启（默认全部开启），避免"任务开着、时间点全关"的无效闹钟。
+     *
+     * @return true 表示已开启并重新注册系统闹钟；false 表示没有可用时间点，需要用户先编辑
+     */
+    suspend fun enableTask(taskId: Long): Boolean {
+        val entry = dao.getTaskWithTimes(taskId) ?: return false
+        if (entry.times.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val enabledTask = entry.task.copy(enabled = true)
+        val timeIdsToEnable: List<Long> = if (entry.task.type == TaskType.ONCE) {
+            // 日期早于今天、或日期是今天但时间都已过去：一个未来时间点都不剩，需要用户重新编辑
+            val futureTimes = entry.times.filter { time ->
+                (TimeUtils.onceTriggerAt(entry.task, time) ?: Long.MIN_VALUE) > now
+            }
+            if (futureTimes.isEmpty()) return false
+            futureTimes.map { it.id }
+        } else {
+            // 只恢复能真正触发的时间点，同时挡掉星期掩码/间隔配置本身无效的旧数据
+            entry.times
+                .filter { TimeUtils.nextTriggerAt(enabledTask, it.copy(enabled = true), now) != null }
+                .map { it.id }
+        }
+        if (timeIdsToEnable.isEmpty()) return false
+        db.withTransaction {
+            dao.setTaskEnabled(taskId, true)
+            timeIdsToEnable.forEach { dao.setTimeEnabled(it, true) }
+        }
+        AlarmScheduler.rescheduleTask(appContext, taskId)
+        return true
     }
 
     suspend fun deleteTask(taskId: Long) {

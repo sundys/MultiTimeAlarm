@@ -113,6 +113,33 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 列表开关的统一切换入口。
+     *
+     * 开启时先做有效性校验（见 [AlarmRepository.enableTask]）：仅一次闹钟的日期/时间已过、
+     * 或任务没有任何时间点时，不开启，改为回调 [onNeedEdit] 让调用方弹出编辑页，
+     * 避免用户在列表里开启后得到一个"开关已开但时间点全是关闭"的无效闹钟。
+     */
+    fun toggleTaskEnabled(taskId: Long, enabled: Boolean, onNeedEdit: (Long) -> Unit) {
+        if (!enabled) {
+            setTaskEnabled(taskId, false)
+            return
+        }
+        viewModelScope.launch {
+            val opened = runCatching { repository.enableTask(taskId) }.getOrDefault(false)
+            if (!opened) {
+                onNeedEdit(taskId)
+                return@launch
+            }
+            val stamp = System.currentTimeMillis()
+            pendingEnabled.update { it + (taskId to PendingToggle(true, stamp)) }
+            delay(PENDING_TTL_MS)
+            pendingEnabled.update { map ->
+                if (map[taskId]?.at == stamp) map - taskId else map
+            }
+        }
+    }
+
     fun deleteTask(taskId: Long) {
         viewModelScope.launch { repository.deleteTask(taskId) }
     }

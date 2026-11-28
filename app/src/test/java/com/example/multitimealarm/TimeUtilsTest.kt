@@ -62,6 +62,28 @@ class TimeUtilsTest {
         assertNull(next)
     }
 
+    // 一.2 重新开启已停止的仅一次闹钟：按「日期 + 时间」判断是否还有未来触发时刻
+    @Test
+    fun `onceTriggerAt returns absolute time on the task date`() {
+        val t = task(TaskType.ONCE, dateEpochDay = LocalDate.of(2026, 8, 29).toEpochDay())
+        assertEquals(at(2026, 8, 29, 15, 30), TimeUtils.onceTriggerAt(t, time(15, 30)))
+    }
+
+    @Test
+    fun `onceTriggerAt ignores disabled flags`() {
+        val t = task(TaskType.ONCE, dateEpochDay = LocalDate.of(2026, 8, 30).toEpochDay(), enabled = false)
+        assertEquals(
+            at(2026, 8, 30, 8, 0),
+            TimeUtils.onceTriggerAt(t, time(8, 0, enabled = false)),
+        )
+    }
+
+    @Test
+    fun `onceTriggerAt without date returns null`() {
+        val t = task(TaskType.ONCE, dateEpochDay = null)
+        assertNull(TimeUtils.onceTriggerAt(t, time(8, 0)))
+    }
+
     // 二.1 每日提醒
     @Test
     fun `daily later today`() {

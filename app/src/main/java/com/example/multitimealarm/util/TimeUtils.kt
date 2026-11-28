@@ -173,4 +173,21 @@ object TimeUtils {
         }
         return if (cal.timeInMillis > now) cal.timeInMillis else null
     }
+
+    /**
+     * 一次性任务下某个时间点的绝对触发时刻（毫秒），忽略任务与时间点的 enabled 开关；
+     * 未设置日期时返回 null。
+     *
+     * 重新开启已停止的仅一次闹钟时用它判断「日期 ≥ 今天、日期是今天时时间 > 当前时间」：
+     * 已过去的时间点不能重新启用，一个未来时间点都不剩时应让用户编辑，而不是开启一个无效闹钟。
+     */
+    fun onceTriggerAt(task: AlarmTaskEntity, time: AlarmTimeEntity): Long? {
+        val epochDay = task.dateEpochDay ?: return null
+        val date = LocalDate.ofEpochDay(epochDay)
+        val cal = Calendar.getInstance().apply {
+            set(date.year, date.monthValue - 1, date.dayOfMonth, time.hour, time.minute, time.second)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
 }

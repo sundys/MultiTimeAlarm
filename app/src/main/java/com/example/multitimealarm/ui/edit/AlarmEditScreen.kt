@@ -91,14 +91,19 @@ private fun formatTimeText(hour: Int, minute: Int, second: Int): String =
         String.format(java.util.Locale.US, "%02d:%02d:%02d", hour, minute, second)
     }
 
-/** 仅一次：所选日期的全部时间点是否都已过去（过去则保存即失效，不允许） */
-private fun isOnceFullyPast(dateEpochDay: Long, times: List<TimeRow>): Boolean {
-    val date = java.time.LocalDate.ofEpochDay(dateEpochDay)
+/**
+ * 仅一次：已开启的时间点中是否还有未来触发时刻。
+ *
+ * 保存条件为「提醒日期 ≥ 今天」，日期是今天时还要求「时间 > 当前时间」，
+ * 两者不成立就保存，只会得到保存即失效的无效闹钟，这里统一挡下。
+ */
+private fun hasFutureOnceTime(dateEpochDay: Long, times: List<TimeRow>): Boolean {
+    val date = LocalDate.ofEpochDay(dateEpochDay)
     val zone = java.time.ZoneId.systemDefault()
     val now = System.currentTimeMillis()
-    return times.all { row ->
-        date.atTime(row.hour, row.minute, row.second)
-            .atZone(zone).toInstant().toEpochMilli() <= now
+    return times.any { row ->
+        row.enabled && date.atTime(row.hour, row.minute, row.second)
+            .atZone(zone).toInstant().toEpochMilli() > now
     }
 }
 
@@ -191,14 +196,23 @@ fun AlarmEditScreen(
             )
         },
         bottomBar = {
-            // 保存常驻底部，长表单不需要滚到底
+            // 取消在左、保存在右；保存常驻底部，长表单不需要滚到底
             Surface(tonalElevation = 3.dp) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    OutlinedButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                    ) {
+                        Text("取消", style = MaterialTheme.typography.titleMedium)
+                    }
                     Button(
                         onClick = {
                             val snoozeMinutes = snoozeMinutesText.toIntOrNull()?.coerceIn(1, 999) ?: 5
@@ -250,6 +264,9 @@ fun AlarmEditScreen(
                             val validation = when {
                                 times.isEmpty() ->
                                     if (type == TaskType.INTERVAL) "至少添加一个起始时间" else "至少添加一个提醒时间"
+                                // 时间点全部关闭时闹钟不可能响，保存等于制造无效闹钟
+                                times.none { it.enabled } ->
+                                    "所有时间点都是关闭状态，请至少开启一个提醒时间"
                                 duplicate != null ->
                                     "提醒时间重复：${formatTimeText(duplicate.first, duplicate.second, duplicate.third)}" +
                                         "，请删除多余的时间点"
@@ -258,8 +275,8 @@ fun AlarmEditScreen(
                                     "每月几号需在 1-31 之间"
                                 type == TaskType.INTERVAL && intervalValue <= 0 -> "间隔数值必须大于 0"
                                 type == TaskType.ONCE && dateEpochDay == null -> "请选择提醒日期"
-                                type == TaskType.ONCE && dateEpochDay?.let { isOnceFullyPast(it, times) } == true ->
-                                    "所选日期的时间点都已过去，请重新选择日期或时间"
+                                type == TaskType.ONCE && dateEpochDay?.let { hasFutureOnceTime(it, times) } == false ->
+                                    "仅一次的提醒日期已过或时间早于当前时间，请重新选择日期或时间"
                                 else -> null
                             }
                             if (validation != null) {
@@ -306,7 +323,7 @@ fun AlarmEditScreen(
                             onBack()
                         },
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .height(52.dp),
                         enabled = isLoaded,
                     ) {

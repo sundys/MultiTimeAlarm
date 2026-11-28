@@ -115,6 +115,13 @@ private fun AlarmApp(
     var alarmListScrolling by remember { mutableStateOf(false) }
     var napListScrolling by remember { mutableStateOf(false) }
 
+    // 列表开关：开启时若闹钟已无效（仅一次已过期 / 无可用时间点），直接跳到编辑页让用户修正
+    val toggleTaskEnabled: (Long, Boolean) -> Unit = { taskId, enabled ->
+        viewModel.toggleTaskEnabled(taskId, enabled) { needEditId ->
+            editingTaskId.value = needEditId
+        }
+    }
+
     val pagerState = rememberPagerState(initialPage = 0) { 2 }
     val scope = rememberCoroutineScope()
 
@@ -233,7 +240,7 @@ private fun AlarmApp(
                     AlarmListPage(
                         tasks = alarmTasks,
                         onScrollingChanged = { alarmListScrolling = it },
-                        onToggleTask = viewModel::setTaskEnabled,
+                        onToggleTask = toggleTaskEnabled,
                         onDeleteTask = viewModel::deleteTask,
                         onEditTask = { editingTaskId.value = it },
                         onCreate = { editingTaskId.value = NEW_TASK_ID },
@@ -244,7 +251,7 @@ private fun AlarmApp(
                         onScrollingChanged = { napListScrolling = it },
                         onDeleteTask = viewModel::deleteTask,
                         onEditTask = { editingTaskId.value = it },
-                        onToggleTask = viewModel::setTaskEnabled,
+                        onToggleTask = toggleTaskEnabled,
                         onCreate = { showNapDialog = true },
                     )
                 }
