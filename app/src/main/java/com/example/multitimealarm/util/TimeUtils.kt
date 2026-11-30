@@ -131,16 +131,22 @@ object TimeUtils {
     /**
      * 间隔循环的下一次触发。
      *
-     * 以任务创建日为锚点，按所选的 分钟/小时/天/月 做**日历运算**：
+     * 以任务的开始日期（[AlarmTaskEntity.intervalStartEpochDay]，旧数据回退到创建日）为锚点，
+     * 按所选的 分钟/小时/天/月 做**日历运算**：
      * - 天：加自然日，跨夏令时保持当地整点不变
      * - 月：`plusMonths` 按真实月份计算（1 月 31 日 + 1 月 = 2 月 28/29 日），
      *   每次都从锚点重新加，不会出现"2 月 28 日之后一直按 28 日"的漂移
+     *
+     * 锚点在将来时，第一次触发就是锚点当天的时间点；锚点已过则向后推进到下一个未来时刻。
      */
     private fun nextInterval(now: Long, task: AlarmTaskEntity, time: AlarmTimeEntity): Long? {
         val value = task.intervalValue
         if (value <= 0) return null
         val zone = ZoneId.systemDefault()
-        val anchorDate = Instant.ofEpochMilli(task.createdAt).atZone(zone).toLocalDate()
+        val createdDate = Instant.ofEpochMilli(task.createdAt).atZone(zone).toLocalDate()
+        val anchorDate = task.intervalStartEpochDay
+            ?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
+            ?: createdDate
         val anchor = anchorDate.atTime(time.hour, time.minute, time.second).atZone(zone)
         val anchorMillis = anchor.toInstant().toEpochMilli()
         if (anchorMillis > now) return anchorMillis

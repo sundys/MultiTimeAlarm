@@ -2,13 +2,14 @@ package com.example.multitimealarm.ui.timer
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -48,6 +49,15 @@ private val CREATE_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPatte
 
 /** 年份选择范围：今年起 11 年 */
 private const val YEAR_COUNT = 11
+
+/**
+ * 标题、底部按钮、错误提示与垂直内边距占用的高度。
+ * 正文区高度上限 = 弹窗可用高度 - 该预留值，保证按钮始终留在屏幕内。
+ */
+private val BODY_RESERVED_HEIGHT = 160.dp
+
+/** 单行调节器（时 / 分 / 日等）的高度 */
+private val PICKER_ROW_HEIGHT = 44.dp
 
 /**
  * 新建 / 编辑倒计时任务。
@@ -135,289 +145,297 @@ fun CountdownCreateDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 480.dp)
-                .fillMaxHeight(0.9f),
-            shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp,
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // 调节器改成单行后内容明显变矮：弹窗高度改为随内容自适应，
+            // 只在内容超出屏幕时才把正文限制成可滚动，避免底部留出一大片空白
+            val maxDialogHeight = maxHeight * 0.9f
+            val bodyMaxHeight = (maxDialogHeight - BODY_RESERVED_HEIGHT).coerceAtLeast(120.dp)
+            Surface(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.94f)
+                    .widthIn(max = 480.dp)
+                    .heightIn(max = maxDialogHeight),
+                shape = MaterialTheme.shapes.extraLarge,
+                tonalElevation = 6.dp,
+                color = MaterialTheme.colorScheme.surface,
             ) {
-                Text(
-                    text = if (initial == null) "新建倒计时" else "编辑倒计时",
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                )
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                 ) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it.take(30) },
-                        label = { Text("任务名称") },
-                        placeholder = { Text("例如：考试 / 生日 / 旅行") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
+                    Text(
+                        text = if (initial == null) "新建倒计时" else "编辑倒计时",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                     )
-
-                    // ============ 日期 ============
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .heightIn(max = bodyMaxHeight)
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                        Text(
-                            text = "提醒日期",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it.take(30) },
+                            label = { Text("任务名称") },
+                            placeholder = { Text("例如：考试 / 生日 / 旅行") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
                         )
-                        Text("农历", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.width(4.dp))
-                        Switch(
-                            checked = lunarMode,
-                            onCheckedChange = { on ->
-                                if (on) {
-                                    gregorianDate?.let {
-                                        val lunar = LunarDateUtils.fromGregorian(it)
-                                        lYear = lunar.year
-                                        lMonth = lunar.month
-                                        lDay = lunar.day
-                                        leap = lunar.leap
-                                    }
-                                } else {
-                                    lunarDate?.let {
-                                        gYear = it.year
-                                        gMonth = it.monthValue
-                                        gDay = it.dayOfMonth
-                                    }
-                                }
-                                errorText = null
-                                lunarMode = on
-                            },
-                        )
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (lunarMode) {
-                            PickerCell(label = "年", modifier = Modifier.weight(1f)) {
-                                NumberPickerColumn(
-                                    value = (lYear - lunarYearBase).coerceIn(0, YEAR_COUNT - 1),
-                                    count = YEAR_COUNT,
-                                    onValueChange = { lYear = lunarYearBase + it },
-                                    label = { (lunarYearBase + it).toString() },
-                                                                        visibleRows = 1,
-                                )
-                            }
-                            PickerCell(label = "月", modifier = Modifier.weight(1f)) {
-                                NumberPickerColumn(
-                                    value = lMonth - 1,
-                                    count = 12,
-                                    onValueChange = { lMonth = it + 1 },
-                                    label = { LunarDateUtils.monthName(it + 1) },
-                                                                        visibleRows = 1,
-                                )
-                            }
-                            PickerCell(label = "日", modifier = Modifier.weight(1f)) {
-                                NumberPickerColumn(
-                                    value = lDay - 1,
-                                    count = 30,
-                                    onValueChange = { lDay = it + 1 },
-                                    label = { "${it + 1}" },
-                                                                        visibleRows = 1,
-                                )
-                            }
-                        } else {
-                            PickerCell(label = "年", modifier = Modifier.weight(1f)) {
-                                NumberPickerColumn(
-                                    value = (gYear - gregorianYearBase).coerceIn(0, YEAR_COUNT - 1),
-                                    count = YEAR_COUNT,
-                                    onValueChange = {
-                                        gYear = gregorianYearBase + it
-                                        errorText = null
-                                    },
-                                    label = { (gregorianYearBase + it).toString() },
-                                                                        visibleRows = 1,
-                                )
-                            }
-                            PickerCell(label = "月", modifier = Modifier.weight(1f)) {
-                                NumberPickerColumn(
-                                    value = gMonth - 1,
-                                    count = 12,
-                                    onValueChange = {
-                                        gMonth = it + 1
-                                        errorText = null
-                                    },
-                                    label = { "${it + 1}" },
-                                                                        visibleRows = 1,
-                                )
-                            }
-                            PickerCell(label = "日", modifier = Modifier.weight(1f)) {
-                                NumberPickerColumn(
-                                    value = (gDay - 1).coerceIn(0, gregorianMonthLength - 1),
-                                    count = gregorianMonthLength,
-                                    onValueChange = {
-                                        gDay = it + 1
-                                        errorText = null
-                                    },
-                                    label = { "${it + 1}" },
-                                                                        visibleRows = 1,
-                                )
-                            }
-                        }
-                    }
-
-                    // 农历年存在闰月时，选中该月即可按闰月提醒
-                    if (lunarMode && leapMonthInYear != null) {
+                        // ============ 日期 ============
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp),
+                                .padding(top = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "该农历年闰${LunarDateUtils.monthName(leapMonthInYear)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "提醒日期",
+                                style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (leapMonthInYear == lMonth) {
-                                Text("按闰月", style = MaterialTheme.typography.bodySmall)
-                                Spacer(Modifier.width(4.dp))
-                                Switch(checked = leap, onCheckedChange = { leap = it })
+                            Text("农历", style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.width(4.dp))
+                            Switch(
+                                checked = lunarMode,
+                                onCheckedChange = { on ->
+                                    if (on) {
+                                        gregorianDate?.let {
+                                            val lunar = LunarDateUtils.fromGregorian(it)
+                                            lYear = lunar.year
+                                            lMonth = lunar.month
+                                            lDay = lunar.day
+                                            leap = lunar.leap
+                                        }
+                                    } else {
+                                        lunarDate?.let {
+                                            gYear = it.year
+                                            gMonth = it.monthValue
+                                            gDay = it.dayOfMonth
+                                        }
+                                    }
+                                    errorText = null
+                                    lunarMode = on
+                                },
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (lunarMode) {
+                                PickerCell(label = "年", modifier = Modifier.weight(1f)) {
+                                    NumberPickerColumn(
+                                        value = (lYear - lunarYearBase).coerceIn(0, YEAR_COUNT - 1),
+                                        count = YEAR_COUNT,
+                                        onValueChange = { lYear = lunarYearBase + it },
+                                        label = { (lunarYearBase + it).toString() },
+                                        visibleRows = 1,
+                                    )
+                                }
+                                PickerCell(label = "月", modifier = Modifier.weight(1f)) {
+                                    NumberPickerColumn(
+                                        value = lMonth - 1,
+                                        count = 12,
+                                        onValueChange = { lMonth = it + 1 },
+                                        label = { LunarDateUtils.monthName(it + 1) },
+                                        visibleRows = 1,
+                                    )
+                                }
+                                PickerCell(label = "日", modifier = Modifier.weight(1f)) {
+                                    NumberPickerColumn(
+                                        value = lDay - 1,
+                                        count = 30,
+                                        onValueChange = { lDay = it + 1 },
+                                        label = { "${it + 1}" },
+                                        visibleRows = 1,
+                                    )
+                                }
+                            } else {
+                                PickerCell(label = "年", modifier = Modifier.weight(1f)) {
+                                    NumberPickerColumn(
+                                        value = (gYear - gregorianYearBase).coerceIn(0, YEAR_COUNT - 1),
+                                        count = YEAR_COUNT,
+                                        onValueChange = {
+                                            gYear = gregorianYearBase + it
+                                            errorText = null
+                                        },
+                                        label = { (gregorianYearBase + it).toString() },
+                                        visibleRows = 1,
+                                    )
+                                }
+                                PickerCell(label = "月", modifier = Modifier.weight(1f)) {
+                                    NumberPickerColumn(
+                                        value = gMonth - 1,
+                                        count = 12,
+                                        onValueChange = {
+                                            gMonth = it + 1
+                                            errorText = null
+                                        },
+                                        label = { "${it + 1}" },
+                                        visibleRows = 1,
+                                    )
+                                }
+                                PickerCell(label = "日", modifier = Modifier.weight(1f)) {
+                                    NumberPickerColumn(
+                                        value = (gDay - 1).coerceIn(0, gregorianMonthLength - 1),
+                                        count = gregorianMonthLength,
+                                        onValueChange = {
+                                            gDay = it + 1
+                                            errorText = null
+                                        },
+                                        label = { "${it + 1}" },
+                                        visibleRows = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        // 农历年存在闰月时，选中该月即可按闰月提醒
+                        if (lunarMode && leapMonthInYear != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "该农历年闰${LunarDateUtils.monthName(leapMonthInYear)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (leapMonthInYear == lMonth) {
+                                    Text("按闰月", style = MaterialTheme.typography.bodySmall)
+                                    Spacer(Modifier.width(4.dp))
+                                    Switch(checked = leap, onCheckedChange = { leap = it })
+                                }
+                            }
+                        }
+
+                        if (conversionText != null) {
+                            Text(
+                                text = conversionText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (resolvedDate == null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                            )
+                        }
+
+                        // ============ 时间 ============
+                        Text(
+                            text = "提醒时间",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 18.dp),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            PickerCell(label = "时", modifier = Modifier.weight(1f)) {
+                                NumberPickerColumn(
+                                    value = hour,
+                                    count = 24,
+                                    onValueChange = { hour = it },
+                                    visibleRows = 1,
+                                )
+                            }
+                            // 时与分之间的冒号，与数字行垂直居中
+                            Box(
+                                modifier = Modifier.height(PICKER_ROW_HEIGHT),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = ":",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            PickerCell(label = "分", modifier = Modifier.weight(1f)) {
+                                NumberPickerColumn(
+                                    value = minute,
+                                    count = 60,
+                                    onValueChange = { minute = it },
+                                    visibleRows = 1,
+                                )
                             }
                         }
                     }
 
-                    if (conversionText != null) {
+                    errorText?.let {
                         Text(
-                            text = conversionText,
+                            text = it,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (resolvedDate == null) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
 
-                    // ============ 时间 ============
-                    Text(
-                        text = "提醒时间",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(top = 18.dp),
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top,
+                            .padding(top = 10.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PickerCell(label = "时", modifier = Modifier.weight(1f)) {
-                            NumberPickerColumn(
-                                value = hour,
-                                count = 24,
-                                onValueChange = { hour = it },
-                                                                visibleRows = 1,
-                            )
-                        }
-                        // 时与分之间的冒号，与数字行垂直居中
-                        Box(
-                            modifier = Modifier.height(44.dp),
-                            contentAlignment = Alignment.Center,
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
                         ) {
-                            Text(
-                                text = ":",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text("取消", style = MaterialTheme.typography.titleMedium)
                         }
-                        PickerCell(label = "分", modifier = Modifier.weight(1f)) {
-                            NumberPickerColumn(
-                                value = minute,
-                                count = 60,
-                                onValueChange = { minute = it },
-                                                                visibleRows = 1,
-                            )
-                        }
-                    }
-                }
-
-                errorText?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    ) {
-                        Text("取消", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Button(
-                        onClick = {
-                            val date = resolvedDate
-                            if (date == null) {
-                                errorText = "所选日期不存在，请重新选择"
-                                return@Button
-                            }
-                            val target = date.atTime(hour, minute)
-                                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                            if (target <= System.currentTimeMillis()) {
-                                errorText = "提醒时间需晚于当前时间"
-                                return@Button
-                            }
-                            val note = if (lunarMode) {
-                                "农历" + LunarDateUtils.textOf(
-                                    LunarDateUtils.LunarDate(lYear, lMonth, lDay, leap)
+                        Button(
+                            onClick = {
+                                val date = resolvedDate
+                                if (date == null) {
+                                    errorText = "所选日期不存在，请重新选择"
+                                    return@Button
+                                }
+                                val target = date.atTime(hour, minute)
+                                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                                if (target <= System.currentTimeMillis()) {
+                                    errorText = "提醒时间需晚于当前时间"
+                                    return@Button
+                                }
+                                val note = if (lunarMode) {
+                                    "农历" + LunarDateUtils.textOf(
+                                        LunarDateUtils.LunarDate(lYear, lMonth, lDay, leap)
+                                    )
+                                } else {
+                                    ""
+                                }
+                                onConfirm(
+                                    name.trim().ifBlank { "倒计时" },
+                                    date.toEpochDay(),
+                                    hour,
+                                    minute,
+                                    note,
                                 )
-                            } else {
-                                ""
-                            }
-                            onConfirm(
-                                name.trim().ifBlank { "倒计时" },
-                                date.toEpochDay(),
-                                hour,
-                                minute,
-                                note,
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    ) {
-                        Text("保存", style = MaterialTheme.typography.titleMedium)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Text("保存", style = MaterialTheme.typography.titleMedium)
+                        }
                     }
                 }
             }

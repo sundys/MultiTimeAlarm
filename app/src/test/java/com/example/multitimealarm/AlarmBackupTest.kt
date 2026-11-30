@@ -26,6 +26,7 @@ class AlarmBackupTest {
         intervalMinutes: Long = 0,
         intervalValue: Long = intervalMinutes,
         intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
+        intervalStartEpochDay: Long? = null,
         dateEpochDay: Long? = null,
         enabled: Boolean = true,
         isNap: Boolean = false,
@@ -38,6 +39,7 @@ class AlarmBackupTest {
         id = 1, name = name, type = type, weekdaysMask = weekdaysMask, monthDays = monthDays,
         monthLastDay = monthLastDay,
         intervalMinutes = intervalMinutes, intervalValue = intervalValue, intervalUnit = intervalUnit,
+        intervalStartEpochDay = intervalStartEpochDay,
         dateEpochDay = dateEpochDay, enabled = enabled,
         isNap = isNap, isCountdown = isCountdown,
         note = note, snoozeMinutes = snoozeMinutes, snoozeMaxCount = snoozeMaxCount,
@@ -53,7 +55,10 @@ class AlarmBackupTest {
                 listOf(time(9, 0)),
             ),
             TaskWithTimes(
-                task("喝水", type = TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.HOUR),
+                task(
+                    "喝水", type = TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.HOUR,
+                    intervalStartEpochDay = 20_650L,
+                ),
                 listOf(time(9, 0)),
             ),
             TaskWithTimes(task("小憩 10 分钟", type = TaskType.ONCE, isNap = true, dateEpochDay = 20_600L), listOf(time(0, 5))),
@@ -85,6 +90,7 @@ class AlarmBackupTest {
         val interval = decoded.entries[2]
         assertEquals(3L, interval.task.intervalValue)
         assertEquals(IntervalUnit.HOUR, interval.task.intervalUnit)
+        assertEquals(20_650L, interval.task.intervalStartEpochDay)
 
         val nap = decoded.entries[3]
         assertTrue(nap.task.isNap)
@@ -166,6 +172,7 @@ class AlarmBackupTest {
             {"name":"x","type":"ONCE","dateEpochDay":9223372036854775807,
              "createdAt":9223372036854775807,"times":[{"hour":8,"minute":0}]},
             {"name":"y","type":"INTERVAL","intervalValue":999999999999,
+             "intervalStartEpochDay":9223372036854775807,
              "weekdaysMask":255,"snoozeMinutes":-5,"snoozeMaxCount":1000,
              "times":[{"hour":8,"minute":0}]}
         ]}"""
@@ -180,5 +187,7 @@ class AlarmBackupTest {
         assertEquals(0x7F, interval.weekdaysMask)
         assertEquals(1, interval.snoozeMinutes)
         assertEquals(99, interval.snoozeMaxCount)
+        // 越界的开始日期当成未设置，调度会回退到创建日
+        assertNull(interval.intervalStartEpochDay)
     }
 }

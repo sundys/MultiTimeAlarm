@@ -16,8 +16,8 @@ object AlarmBackup {
 
     private const val APP_TAG = "MultiTimeAlarm"
 
-    /** 格式版本：v1 无 createdAt；v2 起写入 createdAt；v3 起写入 isCountdown */
-    private const val FORMAT_VERSION = 3
+    /** 格式版本：v1 无 createdAt；v2 起写入 createdAt；v3 起写入 isCountdown；v4 起写入 intervalStartEpochDay */
+    private const val FORMAT_VERSION = 4
 
     /** 允许的日期范围（1900-01-01 ~ 2200-12-31），超出视为损坏数据 */
     private val MIN_EPOCH_DAY = LocalDate.of(1900, 1, 1).toEpochDay()
@@ -56,6 +56,7 @@ object AlarmBackup {
             o.put("intervalMinutes", entry.task.intervalMinutes)
             o.put("intervalValue", entry.task.intervalValue)
             o.put("intervalUnit", entry.task.intervalUnit.name)
+            entry.task.intervalStartEpochDay?.let { o.put("intervalStartEpochDay", it) }
             entry.task.dateEpochDay?.let { o.put("dateEpochDay", it) }
             o.put("enabled", entry.task.enabled)
             o.put("vibrate", entry.task.vibrate)
@@ -141,6 +142,10 @@ object AlarmBackup {
             // 越界日期直接丢弃（当成未设置），否则 LocalDate.ofEpochDay 会在列表计算时抛异常
             val dateEpochDay = (if (o.has("dateEpochDay")) o.optLong("dateEpochDay") else null)
                 ?.takeIf { it in MIN_EPOCH_DAY..MAX_EPOCH_DAY }
+            // 间隔循环的开始日期同样是越界即丢弃（为空时调度会回退到创建日）
+            val intervalStartEpochDay =
+                (if (o.has("intervalStartEpochDay")) o.optLong("intervalStartEpochDay") else null)
+                    ?.takeIf { it in MIN_EPOCH_DAY..MAX_EPOCH_DAY }
             // createdAt 是间隔循环的锚点，越界值同样回退到当前时间
             val createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 .takeIf { it in MIN_TIMESTAMP..MAX_TIMESTAMP }
@@ -160,6 +165,7 @@ object AlarmBackup {
                         intervalMinutes = legacyMinutes,
                         intervalValue = intervalValue,
                         intervalUnit = intervalUnit,
+                        intervalStartEpochDay = intervalStartEpochDay,
                         dateEpochDay = dateEpochDay,
                         enabled = o.optBoolean("enabled", true),
                         vibrate = o.optBoolean("vibrate", true),

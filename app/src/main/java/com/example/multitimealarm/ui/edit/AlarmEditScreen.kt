@@ -122,6 +122,8 @@ fun AlarmEditScreen(
     var monthLastDay by remember { mutableStateOf(false) }
     var intervalValueText by remember { mutableStateOf("2") }
     var intervalUnit by remember { mutableStateOf(IntervalUnit.HOUR) }
+    // 间隔循环的开始日期：不选择时默认今天
+    var intervalStartEpochDay by remember { mutableStateOf(LocalDate.now().toEpochDay()) }
     var showIntervalUnitMenu by remember { mutableStateOf(false) }
     var dateEpochDay by remember { mutableStateOf<Long?>(null) }
     var vibrate by remember { mutableStateOf(true) }
@@ -151,6 +153,8 @@ fun AlarmEditScreen(
                         .ifEmpty { "1" }
                 }
                 intervalUnit = loaded.task.intervalUnit
+                intervalStartEpochDay = loaded.task.intervalStartEpochDay
+                    ?: LocalDate.now().toEpochDay()
                 intervalValueText = when {
                     loaded.task.intervalValue > 0 -> loaded.task.intervalValue.toString()
                     loaded.task.intervalMinutes > 0 -> loaded.task.intervalMinutes.toString()
@@ -172,6 +176,8 @@ fun AlarmEditScreen(
     var showTimePicker by remember { mutableStateOf(false) }
     var editingTimeIndex by remember { mutableStateOf<Int?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
+    // 日期小窗当前修改的是哪一项：true = 间隔循环开始日期，false = 单次提醒日期
+    var datePickerForInterval by remember { mutableStateOf(false) }
     // 校验失败信息统一走 Snackbar 提示，展示后即清空
     var errorText by remember { mutableStateOf<String?>(null) }
     // 每月日期输入框的字段级错误态
@@ -282,6 +288,7 @@ fun AlarmEditScreen(
                                 intervalMinutes = if (type == TaskType.INTERVAL) intervalMinutes else 0,
                                 intervalValue = if (type == TaskType.INTERVAL) intervalValue else 0,
                                 intervalUnit = if (type == TaskType.INTERVAL) intervalUnit else IntervalUnit.MINUTE,
+                                intervalStartEpochDay = if (type == TaskType.INTERVAL) intervalStartEpochDay else null,
                                 dateEpochDay = if (type == TaskType.ONCE) dateEpochDay else null,
                                 // 启用状态不在这里选：保存时按"是否存在未来触发时刻"自动决定
                                 enabled = true,
@@ -407,7 +414,10 @@ fun AlarmEditScreen(
                                 selected = type == option,
                                 onClick = {
                                     type = option
-                                    if (option == TaskType.ONCE && dateEpochDay == null) showDatePicker = true
+                                    if (option == TaskType.ONCE && dateEpochDay == null) {
+                                        datePickerForInterval = false
+                                        showDatePicker = true
+                                    }
                                 },
                                 label = { Text(label) },
                             )
@@ -418,7 +428,7 @@ fun AlarmEditScreen(
                             TaskType.DAILY -> "闹钟会在每天的下列时间点各提醒一次"
                             TaskType.WEEKLY -> "闹钟会在所选星期的下列时间点各提醒一次"
                             TaskType.MONTHLY -> "闹钟会在每月所选日期的下列时间点各提醒一次"
-                            TaskType.INTERVAL -> "从起始时间开始，每隔设定的间隔循环提醒一次（持续循环）"
+                            TaskType.INTERVAL -> "从开始日期起，按起始时间每隔设定的间隔循环提醒一次（持续循环）"
                             TaskType.ONCE -> "闹钟会在指定日期的下列时间点各提醒一次，全部提醒完后自动关闭"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -544,8 +554,39 @@ fun AlarmEditScreen(
                                 }
                             }
                         }
+                        // 开始日期：循环从这天的各时间点起算；新建时未选择则为今天
+                        Surface(
+                            onClick = {
+                                datePickerForInterval = true
+                                showDatePicker = true
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "开始日期",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = LocalDate.ofEpochDay(intervalStartEpochDay)
+                                            .format(DateTimeFormatter.ofPattern("yyyy年MM月dd日")),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = "从起始时间起每隔 " +
+                            text = "从 " +
+                                LocalDate.ofEpochDay(intervalStartEpochDay)
+                                    .format(DateTimeFormatter.ofPattern("yyyy年M月d日")) + " 起，每隔 " +
                                 "${intervalValueText.ifBlank { "?" }} ${intervalUnit.label()}提醒一次；" +
                                 "天按自然日、月按实际日历月份计算",
                             style = MaterialTheme.typography.bodySmall,
@@ -557,7 +598,10 @@ fun AlarmEditScreen(
                     // 单次：日期选择
                     if (type == TaskType.ONCE) {
                         Surface(
-                            onClick = { showDatePicker = true },
+                            onClick = {
+                                datePickerForInterval = false
+                                showDatePicker = true
+                            },
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.fillMaxWidth(),
@@ -728,8 +772,9 @@ fun AlarmEditScreen(
         val yearBase = 2025
         val yearCount = 2099 - yearBase + 1
         // 直接用任务已有日期初始化，避免选择器先按"今天"完成滚动、之后无法跟随状态回填
-        val initial = remember {
-            dateEpochDay?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
+        val initial = remember(datePickerForInterval) {
+            val epochDay = if (datePickerForInterval) intervalStartEpochDay else dateEpochDay
+            epochDay?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
         }
         var pickedYearOffset by remember {
             mutableStateOf(
@@ -748,7 +793,7 @@ fun AlarmEditScreen(
 
         AlertDialog(
             onDismissRequest = { showDatePicker = false },
-            title = { Text("选择提醒日期") },
+            title = { Text(if (datePickerForInterval) "选择开始日期" else "选择提醒日期") },
             text = {
                 Row(
                     horizontalArrangement = Arrangement.Center,
@@ -788,7 +833,8 @@ fun AlarmEditScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val day = pickedDay.coerceIn(1, monthLen)
-                    dateEpochDay = LocalDate.of(yearBase + pickedYearOffset, pickedMonth, day).toEpochDay()
+                    val epochDay = LocalDate.of(yearBase + pickedYearOffset, pickedMonth, day).toEpochDay()
+                    if (datePickerForInterval) intervalStartEpochDay = epochDay else dateEpochDay = epochDay
                     showDatePicker = false
                 }) { Text("确定") }
             },

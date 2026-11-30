@@ -15,7 +15,7 @@ enum class IntervalUnit { MINUTE, HOUR, DAY, MONTH }
  * 各类型的附加字段：
  * - WEEKLY：[weekdaysMask] 位掩码，bit0=周一 … bit6=周日
  * - MONTHLY：[monthDays] 每月多个日期（如 1,3,9,25 或 1-15 组合）
- * - INTERVAL：[intervalMinutes] 间隔分钟数，时间点作为起始锚点
+ * - INTERVAL：[intervalMinutes] 间隔分钟数，时间点作为起始锚点；[intervalStartEpochDay] 为循环开始日期
  * - ONCE：[dateEpochDay] 所有时间点共用的目标日期
  * - DAILY：无附加字段
  *
@@ -41,6 +41,11 @@ data class AlarmTaskEntity(
     val intervalValue: Long = 0,
     /** 间隔单位：分钟 / 小时 / 天 / 月 */
     val intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
+    /**
+     * 间隔循环的开始日期（epoch day），循环在此日期的每个时间点上开始并按 [intervalValue] 推进；
+     * 为空时回退到任务创建日（旧数据）。
+     */
+    val intervalStartEpochDay: Long? = null,
     val dateEpochDay: Long? = null,
     val enabled: Boolean = true,
     val vibrate: Boolean = true,

@@ -30,7 +30,7 @@ class Converters {
 
 @Database(
     entities = [AlarmTaskEntity::class, AlarmTimeEntity::class, AlarmHistoryEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -146,6 +146,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v10 -> v11：间隔循环新增开始日期（为空时沿用创建日） */
+        private val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `alarm_tasks` ADD COLUMN `intervalStartEpochDay` INTEGER")
+            }
+        }
+
         /** v9 -> v10：新增倒计时任务标记；旧"小憩"条目并入普通闹钟（小憩入口已移除） */
         private val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -171,6 +178,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
+                        MIGRATION_10_11,
                     )
                     .build()
                     .also { instance = it }

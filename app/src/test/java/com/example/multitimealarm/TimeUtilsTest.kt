@@ -29,6 +29,7 @@ class TimeUtilsTest {
         intervalMinutes: Long = 0,
         intervalValue: Long = intervalMinutes,
         intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
+        intervalStartEpochDay: Long? = null,
         dateEpochDay: Long? = null,
         enabled: Boolean = true,
         createdAt: Long = at(2026, 8, 29, 8, 0),
@@ -37,6 +38,7 @@ class TimeUtilsTest {
         weekdaysMask = weekdaysMask, monthDay = monthDay, monthDays = monthDays,
         monthLastDay = monthLastDay,
         intervalMinutes = intervalMinutes, intervalValue = intervalValue, intervalUnit = intervalUnit,
+        intervalStartEpochDay = intervalStartEpochDay,
         dateEpochDay = dateEpochDay,
         enabled = enabled, createdAt = createdAt,
     )
@@ -346,6 +348,53 @@ class TimeUtilsTest {
         assertEquals(
             at(2026, 3, 31, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 2, 28, 9, 0)),
+        )
+    }
+
+    // 一.7 间隔循环的开始日期：循环从这天的各时间点起算
+    @Test
+    fun `interval starts from the chosen start date`() {
+        val start = LocalDate.of(2026, 9, 5)
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 2, intervalUnit = IntervalUnit.DAY,
+            intervalStartEpochDay = start.toEpochDay(),
+            createdAt = at(2026, 8, 29, 8, 0),
+        )
+        // 开始日期还没到：第一次触发就是开始日期当天的时间点，与创建日无关
+        assertEquals(
+            at(2026, 9, 5, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 29, 10, 0)),
+        )
+        // 开始日期起每 2 天一次
+        assertEquals(
+            at(2026, 9, 7, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 9, 5, 9, 0)),
+        )
+    }
+
+    @Test
+    fun `interval start date in the past advances to the next future slot`() {
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 7, intervalUnit = IntervalUnit.DAY,
+            intervalStartEpochDay = LocalDate.of(2026, 8, 1).toEpochDay(),
+            createdAt = at(2026, 8, 29, 8, 0),
+        )
+        // 8 月 1 日起每 7 天：8/29 08:00 已过，下一次是 9/5
+        assertEquals(
+            at(2026, 9, 5, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 29, 10, 0)),
+        )
+    }
+
+    @Test
+    fun `interval without start date falls back to created date`() {
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 2, intervalUnit = IntervalUnit.DAY,
+            createdAt = at(2026, 8, 29, 8, 0),
+        )
+        assertEquals(
+            at(2026, 8, 31, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 29, 10, 0)),
         )
     }
 
