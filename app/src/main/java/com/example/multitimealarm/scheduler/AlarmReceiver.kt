@@ -56,7 +56,10 @@ class AlarmReceiver : BroadcastReceiver() {
         }
 
         // 开关已关闭则直接丢弃本次触发
-        if (!task.enabled || !time.enabled) return
+        if (!task.enabled || !time.enabled) {
+            Log.i(TAG, "丢弃触发：任务 ${task.id} enabled=${task.enabled}，时间点 $timeId enabled=${time.enabled}")
+            return
+        }
 
         // 真实触发：清零贪睡计数，响铃页据此显示剩余贪睡次数
         dao.setSnoozeCount(timeId, 0)

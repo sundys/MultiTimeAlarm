@@ -46,8 +46,12 @@ object AlarmScheduler {
                 val triggerAt = TimeUtils.nextTriggerAt(task, time)
                 if (triggerAt != null) {
                     scheduleTime(context, time.id, triggerAt)
+                    Log.i(TAG, "已调度 时间点=${time.id} 触发=${java.util.Date(triggerAt)}")
                     scheduledAny = true
-                } else if (task.type == com.example.multitimealarm.data.TaskType.ONCE) {
+                } else {
+                    Log.i(TAG, "时间点 ${time.id} 无下次触发（type=${task.type}, unit=${task.intervalUnit}, value=${task.intervalValue}）")
+                }
+                if (triggerAt == null && task.type == com.example.multitimealarm.data.TaskType.ONCE) {
                     // 一次性时间点已过期（如错过触发），自动失效
                     dao.setTimeEnabled(time.id, false)
                 }
@@ -56,6 +60,7 @@ object AlarmScheduler {
         // 任务还开着却没有任何可触发的闹钟（错过的一次性闹钟、损坏的旧配置等）：
         // 直接关掉任务，避免列表出现"开关已开、显示已停止"的无效状态
         if (task.enabled && !scheduledAny) {
+            Log.i(TAG, "任务 ${taskId} 没有可触发的闹钟，自动关闭")
             dao.setTaskEnabled(taskId, false)
         }
     }

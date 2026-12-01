@@ -320,14 +320,35 @@ private fun typeText(item: TaskWithTimes): String = when (item.task.type) {
         }
     }
     com.example.multitimealarm.data.TaskType.MONTHLY -> "每月"
-    com.example.multitimealarm.data.TaskType.INTERVAL -> {
-        val unitLabel = when (item.task.intervalUnit) {
-            com.example.multitimealarm.data.IntervalUnit.MINUTE -> "分钟"
-            com.example.multitimealarm.data.IntervalUnit.HOUR -> "小时"
-            com.example.multitimealarm.data.IntervalUnit.DAY -> "天"
-            com.example.multitimealarm.data.IntervalUnit.MONTH -> "月"
+    com.example.multitimealarm.data.TaskType.INTERVAL -> when (item.task.intervalUnit) {
+        com.example.multitimealarm.data.IntervalUnit.LUNAR_YEAR -> {
+            // 农历生日：显示「每年农历十月廿二」，比「每1农历年」直观
+            val lunar = item.task.intervalStartEpochDay?.let { day ->
+                runCatching {
+                    com.example.multitimealarm.util.LunarDateUtils.fromGregorian(
+                        java.time.LocalDate.ofEpochDay(day)
+                    )
+                }.getOrNull()
+            }
+            val monthDay = lunar?.let {
+                com.example.multitimealarm.util.LunarDateUtils.monthDayText(it.month, it.day, it.leap)
+            }.orEmpty()
+            val step = item.task.intervalValue
+            if (step > 1L) "每${step}个农历年农历$monthDay" else "每年农历$monthDay"
         }
-        "每${item.task.intervalValue}$unitLabel"
+        // 轮班：每 N 天一轮，在每轮最后一天提醒
+        com.example.multitimealarm.data.IntervalUnit.SHIFT -> "每${item.task.intervalValue}天一轮班"
+        else -> {
+            val unitLabel = when (item.task.intervalUnit) {
+                com.example.multitimealarm.data.IntervalUnit.MINUTE -> "分钟"
+                com.example.multitimealarm.data.IntervalUnit.HOUR -> "小时"
+                com.example.multitimealarm.data.IntervalUnit.DAY -> "天"
+                com.example.multitimealarm.data.IntervalUnit.MONTH -> "月"
+                com.example.multitimealarm.data.IntervalUnit.LUNAR_YEAR -> "农历年"
+                com.example.multitimealarm.data.IntervalUnit.SHIFT -> "轮班"
+            }
+            "每${item.task.intervalValue}$unitLabel"
+        }
     }
     com.example.multitimealarm.data.TaskType.ONCE -> "单次"
 }

@@ -18,16 +18,35 @@ object TimeUtils {
     /** 默认贪睡间隔（分钟），任务未自定义时使用 */
     const val SNOOZE_MINUTES = 5L
 
+    /** 农历年循环最多向后看多少年（生日场景足够，避免异常值长时间空转） */
+    private const val LUNAR_YEAR_LOOKAHEAD = 200
+
+    /** 单步最多相隔多少个农历年 */
+    private const val LUNAR_YEAR_MAX_STEP = 100
+
+    /** 农历年上限：超出后农历换算表会越界 */
+    private const val LUNAR_YEAR_MAX = 2199
+
+    /** 轮班周期上限（天）：与备份里的间隔上限保持一致，防止异常值把日期推到溢出 */
+    private const val SHIFT_MAX_STEP = 100_000
+
     private val HHMM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
+    private val YEAR_MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日")
 
     /** 下次响铃时刻的 HH:mm（24 小时制） */
     fun formatHhmm(epochMillis: Long): String =
         HHMM_FORMATTER.format(LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.systemDefault()))
 
-    /** 下次响铃时刻的「M月d日」 */
-    fun formatMonthDay(epochMillis: Long): String =
-        MONTH_DAY_FORMATTER.format(LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.systemDefault()))
+    /** 下次响铃时刻的「M月d日」；不是今年时带上年份（生日等跨年提醒避免误读） */
+    fun formatMonthDay(epochMillis: Long): String {
+        val dateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.systemDefault())
+        return if (dateTime.year == LocalDate.now().year) {
+            MONTH_DAY_FORMATTER.format(dateTime)
+        } else {
+            YEAR_MONTH_DAY_FORMATTER.format(dateTime)
+        }
+    }
 
     /**
      * 计算一个时间点的下一次触发时刻（毫秒）。已过期或不可触发时返回 null。
@@ -147,16 +166,25 @@ object TimeUtils {
         val anchorDate = task.intervalStartEpochDay
             ?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
             ?: createdDate
+        // 轮班：开始日期本身不是提醒日，不能落到下面的「锚点在将来」提前返回
+        if (task.intervalUnit == IntervalUnit.SHIFT) {
+            return nextShift(now, value, anchorDate, time, zone)
+        }
         val anchor = anchorDate.atTime(time.hour, time.minute, time.second).atZone(zone)
         val anchorMillis = anchor.toInstant().toEpochMilli()
         if (anchorMillis > now) return anchorMillis
 
         val unit = task.intervalUnit
+        if (unit == IntervalUnit.LUNAR_YEAR) {
+            return nextLunarYearly(now, value, anchorDate, time, zone)
+        }
         val chrono = when (unit) {
             IntervalUnit.MINUTE -> ChronoUnit.MINUTES
             IntervalUnit.HOUR -> ChronoUnit.HOURS
             IntervalUnit.DAY -> ChronoUnit.DAYS
             IntervalUnit.MONTH -> ChronoUnit.MONTHS
+            IntervalUnit.LUNAR_YEAR -> return null
+            IntervalUnit.SHIFT -> return null
         }
         val nowZoned = Instant.ofEpochMilli(now).atZone(zone)
         // 先估算周期数，再少量校正，避免锚点久远时逐周期累加
@@ -165,6 +193,9 @@ object TimeUtils {
             IntervalUnit.HOUR -> ChronoUnit.HOURS.between(anchor, nowZoned) / value
             IntervalUnit.DAY -> ChronoUnit.DAYS.between(anchorDate, nowZoned.toLocalDate()) / value
             IntervalUnit.MONTH -> ChronoUnit.MONTHS.between(anchorDate, nowZoned.toLocalDate()) / value
+            // 农历年、轮班在上面已单独处理，这里只为穷尽 when
+            IntervalUnit.LUNAR_YEAR -> 0L
+            IntervalUnit.SHIFT -> 0L
         }
         if (k < 0) k = 0
         var candidate = anchor.plus(k * value, chrono)
@@ -173,6 +204,68 @@ object TimeUtils {
             candidate = anchor.plus(k * value, chrono)
         }
         return candidate.toInstant().toEpochMilli()
+    }
+
+    /**
+     * 轮班：从锚点（开始日期）起把连续 [value] 天算作一轮，在**每轮最后一天**提醒。
+     *
+     * 例如每 3 天一轮、开始日期 12/1：12/1-12/3 是第 1 轮（12/3 提醒），
+     * 12/4-12/6 是第 2 轮（12/6 提醒）……即提醒日 = 开始日期 + k × value - 1 天。
+     *
+     * 全部用 epochDay 做整数天运算，每月实际天数、跨月、闰年（2/29）都由日历自身处理，
+     * 不受夏令时影响（不会因为 23/25 小时的一天而错位）。
+     */
+    private fun nextShift(
+        now: Long,
+        value: Long,
+        anchorDate: LocalDate,
+        time: AlarmTimeEntity,
+        zone: ZoneId,
+    ): Long? {
+        val step = value.coerceIn(1L, SHIFT_MAX_STEP.toLong())
+        val nowDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val elapsed = ChronoUnit.DAYS.between(anchorDate, nowDate)
+        // 第 k 轮的最后一天 = 开始日期 + k*step - 1 天；取第一个不早于今天的轮次
+        var k = if (elapsed < step) 1L else (elapsed + 1 + step - 1) / step
+        // 今天正好是提醒日但时间已过时，顺延到下一轮；最多校正 2 次足够
+        repeat(3) {
+            val ringDate = anchorDate.plusDays(k * step - 1)
+            val trigger = ringDate.atTime(time.hour, time.minute, time.second)
+                .atZone(zone).toInstant().toEpochMilli()
+            if (trigger > now) return trigger
+            k += 1
+        }
+        return null
+    }
+
+
+    /**
+     * 农历年循环：从锚点日期的农历月日出发，每年农历同月同日提醒（生日等场景）。
+     *
+     * 锚点日期决定农历月日与闰月标记；[value] 是每隔几个农历年。
+     * 该年没有所选闰月时按普通月，小月没有三十时取该月最后一天（见 [LunarDateUtils.yearlyOccurrence]）。
+     */
+    private fun nextLunarYearly(
+        now: Long,
+        value: Long,
+        anchorDate: LocalDate,
+        time: AlarmTimeEntity,
+        zone: ZoneId,
+    ): Long? {
+        val anchorLunar = LunarDateUtils.fromGregorian(anchorDate)
+        val step = value.coerceIn(1, LUNAR_YEAR_MAX_STEP.toLong()).toInt()
+        var year = anchorLunar.year
+        repeat(LUNAR_YEAR_LOOKAHEAD) {
+            if (year > LUNAR_YEAR_MAX) return null
+            val date = LunarDateUtils.yearlyOccurrence(year, anchorLunar.month, anchorLunar.day, anchorLunar.leap)
+            if (date != null) {
+                val trigger = date.atTime(time.hour, time.minute, time.second)
+                    .atZone(zone).toInstant().toEpochMilli()
+                if (trigger > now) return trigger
+            }
+            year += step
+        }
+        return null
     }
 
     private fun nextOnce(now: Long, dateEpochDay: Long?, time: AlarmTimeEntity): Long? {

@@ -45,6 +45,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,7 @@ import com.example.multitimealarm.data.IntervalUnit
 import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.ui.components.SettingDivider
 import com.example.multitimealarm.ui.components.SettingSection
+import com.example.multitimealarm.util.LunarDateUtils
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -81,7 +83,13 @@ private fun IntervalUnit.label(): String = when (this) {
     IntervalUnit.HOUR -> "小时"
     IntervalUnit.DAY -> "天"
     IntervalUnit.MONTH -> "月"
+    IntervalUnit.LUNAR_YEAR -> "年"
+    IntervalUnit.SHIFT -> "轮班"
 }
+
+
+/** 日期对应的星期文本，如「周一」「周日」（DayOfWeek 1=周一 … 7=周日） */
+private fun LocalDate.weekdayText(): String = "周" + WEEKDAY_LABELS[dayOfWeek.value - 1]
 
 /** 时间点文本：秒为 0 时省略秒，与列表页显示习惯一致 */
 private fun formatTimeText(hour: Int, minute: Int, second: Int): String =
@@ -124,6 +132,8 @@ fun AlarmEditScreen(
     var intervalUnit by remember { mutableStateOf(IntervalUnit.HOUR) }
     // 间隔循环的开始日期：不选择时默认今天
     var intervalStartEpochDay by remember { mutableStateOf(LocalDate.now().toEpochDay()) }
+    // 开始日期是否由用户按农历选的（用于提示「单位选年才是每年农历同日」）
+    var pickedLunarDate by remember { mutableStateOf(false) }
     var showIntervalUnitMenu by remember { mutableStateOf(false) }
     var dateEpochDay by remember { mutableStateOf<Long?>(null) }
     var vibrate by remember { mutableStateOf(true) }
@@ -230,6 +240,10 @@ fun AlarmEditScreen(
                                 IntervalUnit.HOUR -> intervalValue * 60L
                                 IntervalUnit.DAY -> intervalValue * 24L * 60L
                                 IntervalUnit.MONTH -> intervalValue * 30L * 24L * 60L
+                                // 农历年没有固定的分钟数，旧字段留 0（调度只认 intervalValue + intervalUnit）
+                                IntervalUnit.LUNAR_YEAR -> 0L
+                                // 轮班按天折算：旧版本不认识轮班时至少还能按「每 N 天」继续提醒
+                                IntervalUnit.SHIFT -> intervalValue * 24L * 60L
                             }
                             // 每月多日期：解析校验（全角已实时转换，此处再兜底转换）；勾选"最后一天"时跳过
                             val monthDays = try {
@@ -265,6 +279,9 @@ fun AlarmEditScreen(
                                 type == TaskType.MONTHLY && !monthLastDay && monthDay !in 1..31 ->
                                     "每月几号需在 1-31 之间"
                                 type == TaskType.INTERVAL && intervalValue <= 0 -> "间隔数值必须大于 0"
+                                // 调度层最多按 100 个农历年推进，超出的数会被静默截断，这里直接挡下
+                                type == TaskType.INTERVAL && intervalUnit == IntervalUnit.LUNAR_YEAR &&
+                                    intervalValue > 100L -> "农历年间隔需在 1-100 之间"
                                 type == TaskType.ONCE && dateEpochDay == null -> "请选择提醒日期"
                                 type == TaskType.ONCE && dateEpochDay?.let { hasFutureOnceTime(it, times) } == false ->
                                     "单次的提醒日期已过或时间早于当前时间，请重新选择日期或时间"
@@ -554,7 +571,12 @@ fun AlarmEditScreen(
                                 }
                             }
                         }
-                        // 开始日期：循环从这天的各时间点起算；新建时未选择则为今天
+                        // 开始日期：循环从这天的各时间点起算；新建时未选择则为今天。
+                        // 点击后可在弹窗里切到「农历」按农历生日选择
+                        val startDate = LocalDate.ofEpochDay(intervalStartEpochDay)
+                        val startLunar = remember(intervalStartEpochDay) {
+                            LunarDateUtils.fromGregorian(startDate)
+                        }
                         Surface(
                             onClick = {
                                 datePickerForInterval = true
@@ -575,20 +597,53 @@ fun AlarmEditScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = LocalDate.ofEpochDay(intervalStartEpochDay)
-                                            .format(DateTimeFormatter.ofPattern("yyyy年MM月dd日")),
+                                        // 日期后面带上星期几，方便对照轮班/生日当天的星期
+                                        text = startDate.format(DateTimeFormatter.ofPattern("yyyy年MM月dd日")) +
+                                            " " + startDate.weekdayText(),
                                         style = MaterialTheme.typography.titleMedium,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
+                                    if (intervalUnit == IntervalUnit.LUNAR_YEAR) {
+                                        Text(
+                                            text = "农历 " + LunarDateUtils.textOf(startLunar),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                         Text(
-                            text = "从 " +
-                                LocalDate.ofEpochDay(intervalStartEpochDay)
-                                    .format(DateTimeFormatter.ofPattern("yyyy年M月d日")) + " 起，每隔 " +
-                                "${intervalValueText.ifBlank { "?" }} ${intervalUnit.label()}提醒一次；" +
-                                "天按自然日、月按实际日历月份计算",
+                            text = when (intervalUnit) {
+                                IntervalUnit.LUNAR_YEAR -> {
+                                    val step = intervalValueText.toLongOrNull() ?: 1L
+                                    val cycle = if (step > 1L) "每 $step 个农历年" else "每年"
+                                    "${cycle}农历" +
+                                        LunarDateUtils.monthDayText(
+                                            startLunar.month, startLunar.day, startLunar.leap
+                                        ) +
+                                        "提醒；该年没有所选闰月时按普通月，小月没有三十时按月末"
+                                }
+                                IntervalUnit.SHIFT -> {
+                                    val step = (intervalValueText.toLongOrNull() ?: 0L).coerceAtLeast(1L)
+                                    // 列出前 3 轮的最后一天，让「每轮最后一天提醒」的落点一目了然
+                                    val preview = (1L..3L).joinToString("、") { k ->
+                                        startDate.plusDays(k * step - 1)
+                                            .format(DateTimeFormatter.ofPattern("M月d日"))
+                                    }
+                                    "从 " + startDate.format(DateTimeFormatter.ofPattern("yyyy年M月d日")) +
+                                        " 起，每 $step 天为一轮，在每轮最后一天提醒：$preview …；" +
+                                        "按实际日历天数计算，跨月、闰年自动对齐" +
+                                        if (pickedLunarDate) "。想每年农历同日提醒，把单位改为「年」" else ""
+                                }
+                                else -> {
+                                    "从 " + startDate.format(DateTimeFormatter.ofPattern("yyyy年M月d日")) +
+                                        " 起，每隔 ${intervalValueText.ifBlank { "?" }} ${intervalUnit.label()}提醒一次；" +
+                                        "天按自然日、月按实际日历月份计算" +
+                                        if (pickedLunarDate) "。想每年农历同日提醒，把单位改为「年」" else ""
+                                }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),
@@ -766,7 +821,7 @@ fun AlarmEditScreen(
         )
     }
 
-    // 年/月/日三列滚动选择器（紧凑小窗）
+    // 年/月/日三列滚动选择器（紧凑小窗）；间隔循环的开始日期可切到农历选择
     if (showDatePicker) {
         val today = remember { LocalDate.now() }
         val yearBase = 2025
@@ -786,57 +841,193 @@ fun AlarmEditScreen(
         val monthLen = remember(pickedYearOffset, pickedMonth) {
             java.time.YearMonth.of(yearBase + pickedYearOffset, pickedMonth).lengthOfMonth()
         }
+        // 显示的日期一律取"收敛到本月天数"的值：滚动到小月时当天即刻变成月末，
+        // 不会出现状态里还留着 31 日、渲染却按 30 日算的错位
+        val pickedDaySafe = pickedDay.coerceIn(1, monthLen)
         // 月份/年份变化后收拢超界日期
         LaunchedEffect(pickedYearOffset, pickedMonth, monthLen) {
-            if (pickedDay > monthLen) pickedDay = monthLen
+            if (pickedDay != pickedDaySafe) pickedDay = pickedDaySafe
+        }
+
+        // ===== 农历模式（仅间隔循环的开始日期）：按农历月日选择，用于生日等每年重复的提醒 =====
+        // 公历 / 农历完全由用户在这里自行切换，默认公历
+        var lunarMode by remember { mutableStateOf(false) }
+        val todayLunar = remember(today) { LunarDateUtils.fromGregorian(today) }
+        val initialLunar = remember(initial) { initial?.let { LunarDateUtils.fromGregorian(it) } ?: todayLunar }
+        // 年份范围：今年农历年起 11 年；编辑旧任务时往前覆盖到它的年份
+        val lunarYearBase = minOf(todayLunar.year, initialLunar.year)
+        val lunarYearCount = maxOf(11, todayLunar.year - lunarYearBase + 11)
+        var lYear by remember { mutableIntStateOf(initialLunar.year) }
+        var lMonth by remember { mutableIntStateOf(initialLunar.month) }
+        var lDay by remember { mutableIntStateOf(initialLunar.day) }
+        var leap by remember { mutableStateOf(initialLunar.leap) }
+        val leapMonthInYear = remember(lYear, lunarMode) {
+            if (lunarMode) LunarDateUtils.leapMonthOf(lYear) else null
+        }
+        // 选中的月份不是该农历年的闰月时，闰月开关失效
+        LaunchedEffect(lunarMode, lYear, lMonth) {
+            if (leapMonthInYear != lMonth) leap = false
+        }
+        // 该农历月的实际天数（29/30）；换算与「确定」都用收敛后的日期，
+        // 切换到大月/小月时不会闪一下「该农历日期不存在」
+        val lunarMonthLen = remember(lYear, lMonth, leap) {
+            LunarDateUtils.daysInMonth(lYear, lMonth, leap).coerceIn(1, 30)
+        }
+        val lunarDay = lDay.coerceIn(1, lunarMonthLen)
+        LaunchedEffect(lunarMonthLen) {
+            if (lDay != lunarDay) lDay = lunarDay
+        }
+        val lunarDate = remember(lYear, lMonth, lunarDay, leap, lunarMode) {
+            if (!lunarMode) null
+            else LunarDateUtils.toGregorian(LunarDateUtils.LunarDate(lYear, lMonth, lunarDay, leap))
         }
 
         AlertDialog(
             onDismissRequest = { showDatePicker = false },
             title = { Text(if (datePickerForInterval) "选择开始日期" else "选择提醒日期") },
             text = {
-                Row(
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        NumberPickerColumn(
-                            value = pickedYearOffset, count = yearCount,
-                            onValueChange = { pickedYearOffset = it },
-                            modifier = Modifier.width(76.dp),
-                            label = { String.format(java.util.Locale.US, "%04d", yearBase + it) },
-                                                    )
-                        Text("年", style = MaterialTheme.typography.bodySmall)
+                Column {
+                    // 只有间隔循环的开始日期支持按农历选（生日每年按农历重复）
+                    if (datePickerForInterval) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "按农历选择",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = lunarMode, onCheckedChange = { lunarMode = it })
+                        }
+                        Spacer(Modifier.height(8.dp))
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        NumberPickerColumn(
-                            value = pickedMonth - 1, count = 12,
-                            onValueChange = { pickedMonth = it + 1 },
-                            modifier = Modifier.width(64.dp),
-                            label = { String.format(java.util.Locale.US, "%02d", it + 1) },
-                                                    )
-                        Text("月", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        NumberPickerColumn(
-                            value = pickedDay - 1, count = monthLen,
-                            onValueChange = { pickedDay = it + 1 },
-                            modifier = Modifier.width(64.dp),
-                            label = { String.format(java.util.Locale.US, "%02d", it + 1) },
-                                                    )
-                        Text("日", style = MaterialTheme.typography.bodySmall)
+
+                    if (lunarMode) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                NumberPickerColumn(
+                                    value = (lYear - lunarYearBase).coerceIn(0, lunarYearCount - 1),
+                                    count = lunarYearCount,
+                                    onValueChange = { lYear = lunarYearBase + it },
+                                    modifier = Modifier.width(76.dp),
+                                    label = { (lunarYearBase + it).toString() },
+                                )
+                                Text("年", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                NumberPickerColumn(
+                                    value = lMonth - 1, count = 12,
+                                    onValueChange = { lMonth = it + 1 },
+                                    // 十一月 / 十二月 是三个字，列宽要比公历的两位数更宽
+                                    modifier = Modifier.width(88.dp),
+                                    label = { LunarDateUtils.monthName(it + 1) },
+                                )
+                                Text("月", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                NumberPickerColumn(
+                                    value = lunarDay - 1,
+                                    count = lunarMonthLen,
+                                    onValueChange = { lDay = it + 1 },
+                                    modifier = Modifier.width(64.dp),
+                                    label = { "${it + 1}" },
+                                )
+                                Text("日", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (leapMonthInYear != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "该农历年闰${LunarDateUtils.monthName(leapMonthInYear)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (leapMonthInYear == lMonth) {
+                                    Text("按闰月", style = MaterialTheme.typography.bodySmall)
+                                    Spacer(Modifier.width(4.dp))
+                                    Switch(checked = leap, onCheckedChange = { leap = it })
+                                }
+                            }
+                        }
+                        Text(
+                            text = lunarDate?.let {
+                                "公历：" + it.format(DateTimeFormatter.ofPattern("yyyy年MM月dd日"))
+                            } ?: "该农历日期不存在，请重新选择",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (lunarDate == null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                NumberPickerColumn(
+                                    value = pickedYearOffset, count = yearCount,
+                                    onValueChange = { pickedYearOffset = it },
+                                    modifier = Modifier.width(76.dp),
+                                    label = { String.format(java.util.Locale.US, "%04d", yearBase + it) },
+                                )
+                                Text("年", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                NumberPickerColumn(
+                                    value = pickedMonth - 1, count = 12,
+                                    onValueChange = { pickedMonth = it + 1 },
+                                    modifier = Modifier.width(88.dp),
+                                    label = { String.format(java.util.Locale.US, "%02d", it + 1) },
+                                )
+                                Text("月", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                NumberPickerColumn(
+                                    value = pickedDaySafe - 1, count = monthLen,
+                                    onValueChange = { pickedDay = it + 1 },
+                                    modifier = Modifier.width(64.dp),
+                                    label = { String.format(java.util.Locale.US, "%02d", it + 1) },
+                                )
+                                Text("日", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val day = pickedDay.coerceIn(1, monthLen)
-                    val epochDay = LocalDate.of(yearBase + pickedYearOffset, pickedMonth, day).toEpochDay()
-                    if (datePickerForInterval) intervalStartEpochDay = epochDay else dateEpochDay = epochDay
-                    showDatePicker = false
-                }) { Text("确定") }
+                TextButton(
+                    enabled = !lunarMode || lunarDate != null,
+                    onClick = {
+                        if (lunarMode) {
+                            val date = lunarDate ?: return@TextButton
+                            intervalStartEpochDay = date.toEpochDay()
+                            pickedLunarDate = true
+                        } else {
+                            val epochDay = LocalDate.of(yearBase + pickedYearOffset, pickedMonth, pickedDaySafe).toEpochDay()
+                            if (datePickerForInterval) {
+                                intervalStartEpochDay = epochDay
+                                pickedLunarDate = false
+                            } else {
+                                dateEpochDay = epochDay
+                            }
+                        }
+                        showDatePicker = false
+                    },
+                ) { Text("确定") }
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) { Text("取消") }

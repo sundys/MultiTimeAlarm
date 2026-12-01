@@ -8,6 +8,7 @@ import com.example.multitimealarm.util.TimeUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.util.Calendar
@@ -398,6 +399,74 @@ class TimeUtilsTest {
         )
     }
 
+    // 一.8 轮班：每 N 天为一轮，在每轮最后一天提醒（开始日本身不提醒）
+    @Test
+    fun `shift rings on the last day of each cycle`() {
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT,
+            intervalStartEpochDay = LocalDate.of(2026, 12, 1).toEpochDay(),
+            createdAt = at(2026, 11, 1, 8, 0),
+        )
+        // 12/1 开始、3 天一轮：12/1-12/3 是第 1 轮，12/3 提醒
+        assertEquals(
+            at(2026, 12, 3, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 1, 8, 0)),
+        )
+        // 12/4-12/6 是第 2 轮，12/6 提醒
+        assertEquals(
+            at(2026, 12, 6, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 3, 9, 0)),
+        )
+        // 12/6 当天的时间已过 → 顺延到 12/9
+        assertEquals(
+            at(2026, 12, 9, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 6, 9, 0)),
+        )
+    }
+
+    @Test
+    fun `shift follows real month lengths and leap february`() {
+        val crossMonth = task(
+            TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT,
+            intervalStartEpochDay = LocalDate.of(2026, 1, 30).toEpochDay(),
+        )
+        // 1/30 起 3 天一轮：1/30-2/1 是第 1 轮 → 2/1（1 月只有 31 天）
+        assertEquals(
+            at(2026, 2, 1, 8, 0),
+            TimeUtils.nextTriggerAt(crossMonth, time(8, 0), now = at(2026, 1, 30, 8, 0)),
+        )
+        val leap = task(
+            TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT,
+            intervalStartEpochDay = LocalDate.of(2028, 2, 27).toEpochDay(),
+        )
+        // 闰年 2/27 起 3 天一轮 → 2/29
+        assertEquals(
+            at(2028, 2, 29, 8, 0),
+            TimeUtils.nextTriggerAt(leap, time(8, 0), now = at(2028, 2, 27, 8, 0)),
+        )
+        // 2/29 当天的时间已过 → 下一轮 3/3
+        assertEquals(
+            at(2028, 3, 3, 8, 0),
+            TimeUtils.nextTriggerAt(leap, time(8, 0), now = at(2028, 2, 29, 9, 0)),
+        )
+    }
+
+    @Test
+    fun `shift of one day rings every day from the start date`() {
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 1, intervalUnit = IntervalUnit.SHIFT,
+            intervalStartEpochDay = LocalDate.of(2026, 12, 1).toEpochDay(),
+        )
+        assertEquals(
+            at(2026, 12, 1, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 11, 30, 9, 0)),
+        )
+        assertEquals(
+            at(2026, 12, 2, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 1, 9, 0)),
+        )
+    }
+
     @Test
     fun `monthly last day follows actual month length`() {
         val t = task(TaskType.MONTHLY, monthLastDay = true)
@@ -414,5 +483,92 @@ class TimeUtilsTest {
             at(2028, 2, 29, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2028, 2, 1, 0, 0)),
         )
+    }
+
+    // 一.9 无效配置必须返回 null —— 调度层据此关闭任务，避免"开关开着却永不响"的无效闹钟
+    @Test
+    fun `invalid configurations never produce a next trigger`() {
+        val now = at(2026, 12, 1, 10, 0)
+        assertNull(
+            "星期掩码为空",
+            TimeUtils.nextTriggerAt(task(TaskType.WEEKLY, weekdaysMask = 0), time(8, 0), now),
+        )
+        assertNull(
+            "每月没有任何日期",
+            TimeUtils.nextTriggerAt(
+                task(TaskType.MONTHLY, monthDays = "", monthDay = 0), time(8, 0), now,
+            ),
+        )
+        assertNull(
+            "间隔值为 0",
+            TimeUtils.nextTriggerAt(task(TaskType.INTERVAL, intervalValue = 0), time(8, 0), now),
+        )
+        assertNull(
+            "轮班间隔值为 0",
+            TimeUtils.nextTriggerAt(
+                task(TaskType.INTERVAL, intervalValue = 0, intervalUnit = IntervalUnit.SHIFT),
+                time(8, 0), now,
+            ),
+        )
+        assertNull(
+            "单次没有日期",
+            TimeUtils.nextTriggerAt(task(TaskType.ONCE, dateEpochDay = null), time(8, 0), now),
+        )
+        assertNull(
+            "单次日期已过",
+            TimeUtils.nextTriggerAt(
+                task(TaskType.ONCE, dateEpochDay = LocalDate.of(2026, 11, 30).toEpochDay()),
+                time(8, 0), now,
+            ),
+        )
+        assertNull(
+            "任务已关闭",
+            TimeUtils.nextTriggerAt(task(TaskType.DAILY, enabled = false), time(8, 0), now),
+        )
+        assertNull(
+            "时间点已关闭",
+            TimeUtils.nextTriggerAt(task(TaskType.DAILY), time(8, 0, enabled = false), now),
+        )
+    }
+
+    // 反过来：所有合法配置都必须给出未来的触发时刻，否则保存下来的就是无效闹钟
+    @Test
+    fun `every valid configuration yields a future trigger`() {
+        val now = at(2026, 12, 1, 10, 0)
+        val configs = listOf(
+            task(TaskType.DAILY),
+            task(TaskType.WEEKLY, weekdaysMask = AlarmTaskEntity.MASK_EVERY_DAY),
+            task(TaskType.WEEKLY, weekdaysMask = AlarmTaskEntity.MASK_WEEKDAYS),
+            task(TaskType.MONTHLY, monthDays = "1,15"),
+            task(TaskType.MONTHLY, monthLastDay = true),
+            task(TaskType.INTERVAL, intervalValue = 5, intervalUnit = IntervalUnit.MINUTE),
+            task(TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.HOUR),
+            task(TaskType.INTERVAL, intervalValue = 2, intervalUnit = IntervalUnit.DAY),
+            task(TaskType.INTERVAL, intervalValue = 2, intervalUnit = IntervalUnit.MONTH),
+            task(TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT),
+            task(TaskType.ONCE, dateEpochDay = LocalDate.of(2026, 12, 5).toEpochDay()),
+        )
+        configs.forEach { config ->
+            val label = "${config.type}/${config.intervalUnit}"
+            val next = TimeUtils.nextTriggerAt(config, time(8, 0), now)
+            assertNotNull("$label 应该能算出下次响铃", next)
+            assertTrue("$label 的下次响铃必须晚于当前时间", next!! > now)
+        }
+    }
+
+    @Test
+    fun `interval anchor far in the past keeps the original phase`() {
+        val start = LocalDate.of(2020, 1, 1)
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 7, intervalUnit = IntervalUnit.DAY,
+            intervalStartEpochDay = start.toEpochDay(),
+        )
+        val next = TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 1, 10, 0))
+        assertNotNull(next)
+        val date = java.time.Instant.ofEpochMilli(next!!)
+            .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        assertTrue(date.isAfter(LocalDate.of(2026, 12, 1)))
+        // 仍落在 2020-01-01 起每 7 天的相位上
+        assertEquals(0L, java.time.temporal.ChronoUnit.DAYS.between(start, date) % 7)
     }
 }

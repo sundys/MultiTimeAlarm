@@ -102,9 +102,13 @@ class RingService : Service() {
 
         fun stop(context: Context) {
             isRinging = false
-            context.startService(
-                Intent(context, RingService::class.java).setAction(ACTION_STOP)
-            )
+            // 后台启动服务在 Android 8+ 可能被系统拒绝（例如从通知进入后又切走），
+            // 失败时退化为直接 stopService，避免"关不掉铃声"或抛异常崩溃
+            runCatching {
+                context.startService(Intent(context, RingService::class.java).setAction(ACTION_STOP))
+            }.onFailure {
+                runCatching { context.stopService(Intent(context, RingService::class.java)) }
+            }
         }
     }
 
@@ -205,31 +209,19 @@ class RingService : Service() {
     private fun startRing(enableVibration: Boolean) {
         // 已经创建过就不再新建：prepareAsync 尚未就绪时 isPlaying 仍为 false，
         // 只用 isPlaying 判断会重复创建 MediaPlayer（双份铃声且旧实例永不释放）
-        if (mediaPlayer != null) return
-        val alarmUri = com.example.multitimealarm.util.RingtoneStore.resolveUri(this)
-        if (alarmUri != null) {
-            val player = MediaPlayer()
-            try {
-                player.setDataSource(this@RingService, alarmUri)
-                player.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                player.isLooping = true
-                player.setOnPreparedListener { it.start() }
-                player.setOnErrorListener { failed, _, _ ->
-                    // 出错时释放，避免留下一个永远不响也无法复用的实例
-                    if (mediaPlayer === failed) mediaPlayer = null
-                    runCatching { failed.release() }
-                    true
+        if (mediaPlayer == null) {
+            // resolveUri 返回 null 只表示用户选了「静音」，此时保持不响
+            val preferred = com.example.multitimealarm.util.RingtoneStore.resolveUri(this)
+            if (preferred != null) {
+                mediaPlayer = openPlayer(preferred)
+                // 选中的铃声打不开（URI 失效、文件损坏）时退回系统默认铃声：
+                // 宁可响错声音，也不能让用户以为闹钟坏了
+                if (mediaPlayer == null) {
+                    val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    if (fallback != null && fallback != preferred) {
+                        mediaPlayer = openPlayer(fallback)
+                    }
                 }
-                player.prepareAsync()
-                mediaPlayer = player
-            } catch (_: Exception) {
-                // 铃声不可用时仅振动，不留半初始化实例
-                runCatching { player.release() }
             }
         }
         // 任务关闭了振动时只播放铃声
@@ -238,6 +230,34 @@ class RingService : Service() {
         vibrator?.let { v ->
             val pattern = longArrayOf(0, 600, 400)
             v.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        }
+    }
+
+    /** 按 URI 创建一个循环播放的 MediaPlayer；创建失败返回 null（调用方可退回默认铃声） */
+    private fun openPlayer(uri: android.net.Uri): MediaPlayer? {
+        val player = MediaPlayer()
+        return try {
+            player.setDataSource(this@RingService, uri)
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            player.isLooping = true
+            player.setOnPreparedListener { it.start() }
+            player.setOnErrorListener { failed, _, _ ->
+                // 出错时释放，避免留下一个永远不响也无法复用的实例
+                if (mediaPlayer === failed) mediaPlayer = null
+                runCatching { failed.release() }
+                true
+            }
+            player.prepareAsync()
+            player
+        } catch (e: Exception) {
+            Log.w(TAG, "铃声播放失败：$uri", e)
+            runCatching { player.release() }
+            null
         }
     }
 

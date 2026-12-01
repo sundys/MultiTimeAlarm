@@ -2,9 +2,12 @@ package com.example.multitimealarm.util
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
@@ -12,11 +15,18 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** 检测更新与 APK 下载、调起系统安装器 */
 object UpdateDownloader {
 
     private const val TAG = "UpdateDownloader"
+
+    /** Release JSON 上限：防止被劫持的代理无限输出把内存打满 */
+    internal const val MAX_RELEASE_JSON_BYTES = 1L * 1024 * 1024
+
+    /** 安装包上限：正常包十几 MB，超过这个量级一定是异常内容 */
+    internal const val MAX_APK_BYTES = 200L * 1024 * 1024
 
     /** 检测更新地址：代理与直连依次回退 */
     private val CHECK_URLS = listOf(
@@ -35,7 +45,7 @@ object UpdateDownloader {
             try {
                 val conn = open(url, 8000, 8000)
                 conn.inputStream.use { input ->
-                    return input.bufferedReader().readText()
+                    return String(input.readLimited(MAX_RELEASE_JSON_BYTES), Charsets.UTF_8)
                 }
             } catch (e: Exception) {
                 lastError = e
@@ -92,9 +102,13 @@ object UpdateDownloader {
             try {
                 val conn = open(url, 10000, 60000)
                 val total = conn.contentLengthLong
+                // 声明长度就异常时直接放弃，避免把磁盘写满
+                if (total > MAX_APK_BYTES) {
+                    throw IllegalStateException("安装包体积异常（${total} 字节）")
+                }
                 conn.inputStream.use { input ->
                     temp.outputStream().use { out ->
-                        copyWithProgress(input, out, total, onProgress)
+                        copyWithProgress(input, out, total, MAX_APK_BYTES, onProgress)
                     }
                 }
                 if (total > 0 && temp.length() != total) {
@@ -225,9 +239,49 @@ object UpdateDownloader {
             true
         }.getOrDefault(false)
 
+    /**
+     * 安装包签名校验：下载直链来自第三方代理，内容是否可信不能只看 HTTPS。
+     *
+     * 对比 APK 的签名证书与当前已安装应用是否一致：不一致的包系统本来也装不上，
+     * 这里提前拦下并删除，避免用户被引导去"先卸载再装"从而真的装上被替换的包。
+     * （API 26–28 上外部私有目录对其他应用可读，被掉包的场景同样由这道校验兜住。）
+     */
+    fun isApkTrusted(context: Context, file: File): Boolean = runCatching {
+        val pm = context.packageManager
+        // 同时要 GET_SIGNATURES：部分 ROM 解析 APK 归档时不会填充 signingInfo，
+        // 只有旧接口才有签名信息（同一份签名，取哪条路径结果一致）
+        @Suppress("DEPRECATION")
+        val flags = PackageManager.GET_SIGNATURES or
+            (if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0)
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
+        if (archive == null || archive.packageName != context.packageName) {
+            Log.w(TAG, "安装包校验：无法解析或不属于本应用（${file.name}）")
+            return false
+        }
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val archiveCerts = certFingerprints(archive)
+        val installedCerts = certFingerprints(installed)
+        val same = archiveCerts != null && installedCerts != null && archiveCerts == installedCerts
+        if (!same) {
+            Log.w(TAG, "安装包签名与当前应用不一致：$archiveCerts != $installedCerts")
+        }
+        same
+    }.onFailure { Log.w(TAG, "安装包校验异常", it) }.getOrDefault(false)
+
+    /** 签名证书的 SHA-256 集合；取不到返回 null */
+    private fun certFingerprints(info: PackageInfo): Set<String>? {
+        @Suppress("DEPRECATION")
+        val legacy = info.signatures
+        val modern = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else null
+        val signatures = modern ?: legacy
+        return signatures
+            ?.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     /** 调起系统安装器安装 APK（未授权时由调用方先引导授权）；路径不在 FileProvider 白名单内时静默放弃 */
-    fun installApk(context: Context, file: File) {
-        val uri = runCatching {
+    fun installApk(context: Context, file: File) {        val uri = runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }.getOrNull() ?: return
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -278,10 +332,27 @@ object UpdateDownloader {
         return conn
     }
 
-    private fun copyWithProgress(
+    /** 读取上限为 [limit] 字节的内容；超限直接异常，避免异常响应把内存打满 */
+    internal fun InputStream.readLimited(limit: Long): ByteArray {
+        val buffer = ByteArray(8 * 1024)
+        val out = java.io.ByteArrayOutputStream()
+        var total = 0L
+        while (true) {
+            val read = read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > limit) throw IllegalStateException("响应体过大（超过 $limit 字节）")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    /** 边拷贝边回报进度；累计超过 [maxBytes] 视为异常内容，立即中断 */
+    internal fun copyWithProgress(
         input: InputStream,
         out: OutputStream,
         total: Long,
+        maxBytes: Long,
         onProgress: (Int) -> Unit,
     ) {
         val buf = ByteArray(64 * 1024)
@@ -290,8 +361,9 @@ object UpdateDownloader {
         while (true) {
             val read = input.read(buf)
             if (read == -1) break
-            out.write(buf, 0, read)
             done += read
+            if (done > maxBytes) throw IllegalStateException("安装包体积异常（超过 $maxBytes 字节）")
+            out.write(buf, 0, read)
             if (total > 0) {
                 val pct = (done * 100 / total).toInt()
                 if (pct != lastPct) {

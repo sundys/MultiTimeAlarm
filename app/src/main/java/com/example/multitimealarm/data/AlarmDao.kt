@@ -61,9 +61,6 @@ interface AlarmDao {
     @Update
     suspend fun updateTime(time: AlarmTimeEntity)
 
-    @Delete
-    suspend fun deleteTime(time: AlarmTimeEntity)
-
     @Query("DELETE FROM alarm_times WHERE id = :timeId")
     suspend fun deleteTimeById(timeId: Long)
 

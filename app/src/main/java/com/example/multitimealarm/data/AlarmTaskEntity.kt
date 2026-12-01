@@ -6,8 +6,17 @@ import androidx.room.PrimaryKey
 /** 任务类型：每日 / 按星期 / 每月 / 间隔循环 / 单次 */
 enum class TaskType { DAILY, WEEKLY, MONTHLY, INTERVAL, ONCE }
 
-/** 间隔循环的单位；天/月按日历计算（月份天数不固定） */
-enum class IntervalUnit { MINUTE, HOUR, DAY, MONTH }
+/**
+ * 间隔循环的单位；天/月按日历计算（月份天数不固定）。
+ *
+ * [LUNAR_YEAR] 按农历年推进：每年农历同月同日提醒（生日等场景），
+ * 该年没有所选的闰月时按普通月处理，小月没有三十时取该月最后一天。
+ *
+ * [SHIFT] 轮班：把「开始日期」起的连续 [AlarmTaskEntity.intervalValue] 天当作一轮，
+ * 在每轮最后一天提醒（开始日期本身不提醒）。例如每 3 天一轮、12/1 开始，
+ * 则 12/3、12/6、12/9 … 提醒；日期按实际日历天数推进，跨月/闰年不受影响。
+ */
+enum class IntervalUnit { MINUTE, HOUR, DAY, MONTH, LUNAR_YEAR, SHIFT }
 
 /**
  * 定时任务。一个任务可包含多个提醒时间点（见 [AlarmTimeEntity]）。
@@ -39,7 +48,7 @@ data class AlarmTaskEntity(
     val intervalMinutes: Long = 0,
     /** 间隔数值，配合 [intervalUnit] 使用 */
     val intervalValue: Long = 0,
-    /** 间隔单位：分钟 / 小时 / 天 / 月 */
+    /** 间隔单位：分钟 / 小时 / 天 / 月 / 年（农历）/ 轮班 */
     val intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
     /**
      * 间隔循环的开始日期（epoch day），循环在此日期的每个时间点上开始并按 [intervalValue] 推进；

@@ -13,8 +13,8 @@ android {
         applicationId = "com.sundys.alarm"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "1.2.12"
+        versionCode = 27
+        versionName = "1.2.13"
     }
 
     // ABI 拆分：只为 arm64-v8a 和 armeabi-v7a 各出包，不生成通用包
@@ -43,7 +43,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 开启 R8 代码压缩/混淆 + 资源裁剪：安装包更小，也抬高逆向与二次打包的成本。
+            // 规则见 proguard-rules.pro（Room 反射加载实现类、枚举持久化等）。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

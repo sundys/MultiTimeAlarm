@@ -4,8 +4,11 @@ import com.example.multitimealarm.util.UpdateDownloader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 class UpdateDownloaderTest {
 
@@ -74,5 +77,40 @@ class UpdateDownloaderTest {
             "MultiTimeAlarm-v1.10.0-arm64-v8a.apk",
         )
         assertEquals("MultiTimeAlarm-v1.10.0-arm64-v8a.apk", UpdateDownloader.pickPendingFileName(files, "1.2.2"))
+    }
+
+    // 更新检查走的是第三方代理：响应体与安装包都必须有上限，避免被灌爆内存/磁盘
+    @Test
+    fun readLimited_acceptsPayloadWithinLimit() {
+        val input = ByteArrayInputStream(ByteArray(32) { 1 })
+        val bytes = with(UpdateDownloader) { input.readLimited(32) }
+        assertEquals(32, bytes.size)
+    }
+
+    @Test
+    fun readLimited_rejectsOversizedPayload() {
+        val input = ByteArrayInputStream(ByteArray(33) { 1 })
+        assertThrows(IllegalStateException::class.java) {
+            with(UpdateDownloader) { input.readLimited(32) }
+        }
+    }
+
+    @Test
+    fun copyWithProgress_rejectsOversizedApk() {
+        val input = ByteArrayInputStream(ByteArray(2048) { 1 })
+        val out = ByteArrayOutputStream()
+        assertThrows(IllegalStateException::class.java) {
+            with(UpdateDownloader) { copyWithProgress(input, out, 2048, 1024) { } }
+        }
+    }
+
+    @Test
+    fun copyWithProgress_copiesWholePayloadAndEndsAt100() {
+        val input = ByteArrayInputStream(ByteArray(100) { 7 })
+        val out = ByteArrayOutputStream()
+        val reported = mutableListOf<Int>()
+        with(UpdateDownloader) { copyWithProgress(input, out, 100, 1024) { reported += it } }
+        assertEquals(100, out.size())
+        assertEquals(100, reported.last())
     }
 }

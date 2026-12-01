@@ -133,6 +133,9 @@ fun NumberPickerColumn(
                         text = label(i % count),
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Medium,
+                        // 农历「十一月」这类较长文本必须单行，换行会顶破固定行高
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

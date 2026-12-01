@@ -147,8 +147,13 @@ fun SettingsScreen(
                 it, RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java
             )
         }
-        com.example.multitimealarm.util.RingtoneStore.save(context, picked)
-        ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
+        // 自定义铃声要拷进应用私有目录（可能几 MB），放 IO 线程做，避免设置页卡顿
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                com.example.multitimealarm.util.RingtoneStore.save(context, picked)
+            }
+            ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
+        }
     }
 
     var notificationsAllowed by remember {
@@ -627,6 +632,16 @@ fun SettingsScreen(
 
         /** 调起系统安装器；未授权"安装未知应用"时先引导授权，返回后自动续装 */
         fun installPending(file: java.io.File) {
+            // 下载直链来自第三方代理，装之前先校验签名与当前应用一致；
+            // 不一致的包删掉并提示，避免用户被引导去"先卸载再装"而真的装上被替换的包
+            if (!com.example.multitimealarm.util.UpdateDownloader.isApkTrusted(context, file)) {
+                runCatching { file.delete() }
+                pendingApk = null
+                pendingTag = null
+                pendingInstallFile = null
+                installHint = "安装包校验失败（签名不一致），已删除，请重新下载"
+                return
+            }
             if (com.example.multitimealarm.util.UpdateDownloader.canInstallApk(context)) {
                 installHint = "正在调起安装程序…"
                 com.example.multitimealarm.util.UpdateDownloader.installApk(context, file)

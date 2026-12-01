@@ -58,6 +58,36 @@ object LunarDateUtils {
     /** 农历月份名（正月 / 二月 / … / 十二月），闰月由 [LunarDate.leap] 单独表示 */
     fun monthName(month: Int): String = MONTH_NAMES[(month - 1).coerceIn(0, 11)]
 
+    /** 农历「月日」文本，如「十月廿二」「闰六月初一」，用于列表与提示 */
+    fun monthDayText(month: Int, day: Int, leap: Boolean = false): String {
+        val monthText = (if (leap) "闰" else "") + monthName(month)
+        return monthText + DAY_NAMES[(day - 1).coerceIn(0, 29)]
+    }
+
+    /**
+     * 某农历年某月（可为闰月）的天数：29 或 30；
+     * 该年没有这个月（例如所选的闰月不存在于这一年）时返回 0。
+     */
+    fun daysInMonth(year: Int, month: Int, leap: Boolean = false): Int = when {
+        toGregorian(LunarDate(year, month, 30, leap)) != null -> 30
+        toGregorian(LunarDate(year, month, 29, leap)) != null -> 29
+        else -> 0
+    }
+
+    /**
+     * 每年重复时的实际公历日期：农历 [year] 年 [month] 月 [day] 日。
+     *
+     * 生日等每年重复的场景需要两个兜底：
+     * - 该农历年没有所选的闰月 → 按普通月提醒，而不是整年跳过
+     * - 该月是小月（没有三十）→ 取该月最后一天（廿九）
+     */
+    fun yearlyOccurrence(year: Int, month: Int, day: Int, leap: Boolean = false): LocalDate? {
+        val actualLeap = leap && leapMonthOf(year) == month
+        val maxDay = daysInMonth(year, month, actualLeap)
+        if (maxDay <= 0) return null
+        return toGregorian(LunarDate(year, month, day.coerceIn(1, maxDay), actualLeap))
+    }
+
     /** 农历日期文本，如「丙午年十月廿八」「丙午年闰六月初一」 */
     fun textOf(lunar: LunarDate): String {
         val stemBranch = STEMS[floorMod(lunar.year - 4, 10)] + BRANCHES[floorMod(lunar.year - 4, 12)]

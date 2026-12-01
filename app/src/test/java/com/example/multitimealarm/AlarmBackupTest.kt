@@ -6,6 +6,7 @@ import com.example.multitimealarm.data.AlarmTimeEntity
 import com.example.multitimealarm.data.IntervalUnit
 import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.data.TaskWithTimes
+import com.example.multitimealarm.util.TimeUtils
 import org.json.JSONException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -101,6 +102,52 @@ class AlarmBackupTest {
         assertEquals(TaskType.ONCE, countdown.task.type)
         assertEquals("农历丙午年十月廿八", countdown.task.note)
         assertEquals(20_700L, countdown.task.dateEpochDay)
+    }
+
+    @Test
+    fun `round trip keeps shift interval unit`() {
+        val source = listOf(
+            TaskWithTimes(
+                task(
+                    "夜班", type = TaskType.INTERVAL, intervalValue = 3,
+                    intervalUnit = IntervalUnit.SHIFT, intervalStartEpochDay = 20_650L,
+                ),
+                listOf(time(20, 0)),
+            ),
+        )
+        val shift = AlarmBackup.decode(AlarmBackup.encode(source)).entries.single().task
+        assertEquals(IntervalUnit.SHIFT, shift.intervalUnit)
+        assertEquals(3L, shift.intervalValue)
+        assertEquals(20_650L, shift.intervalStartEpochDay)
+    }
+
+    @Test
+    fun `restored tasks either fire or are detectably idle`() {
+        val source = listOf(
+            TaskWithTimes(task("吃药", type = TaskType.DAILY), listOf(time(8, 0))),
+            TaskWithTimes(
+                task(
+                    "夜班", type = TaskType.INTERVAL, intervalValue = 3,
+                    intervalUnit = IntervalUnit.SHIFT, intervalStartEpochDay = 20_650L,
+                ),
+                listOf(time(20, 0)),
+            ),
+            // 无效配置：星期一个都没选，恢复后必须能被调度层识别为"没有下次触发"
+            TaskWithTimes(task("坏星期", type = TaskType.WEEKLY, weekdaysMask = 0), listOf(time(8, 0))),
+            // 无效配置：间隔为 0，同理
+            TaskWithTimes(task("坏间隔", type = TaskType.INTERVAL, intervalValue = 0), listOf(time(8, 0))),
+        )
+
+        val decoded = AlarmBackup.decode(AlarmBackup.encode(source))
+        assertEquals(4, decoded.count)
+        val now = System.currentTimeMillis()
+        val nextPerTask = decoded.entries.map { entry ->
+            entry.times.mapNotNull { TimeUtils.nextTriggerAt(entry.task, it, now) }
+        }
+        assertEquals(1, nextPerTask[0].size)
+        assertEquals(1, nextPerTask[1].size)
+        assertTrue("星期掩码为空的恢复任务不应有下次触发", nextPerTask[2].isEmpty())
+        assertTrue("间隔为 0 的恢复任务不应有下次触发", nextPerTask[3].isEmpty())
     }
 
     @Test

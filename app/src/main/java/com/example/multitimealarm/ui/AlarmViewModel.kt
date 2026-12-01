@@ -14,12 +14,15 @@ import com.example.multitimealarm.util.TimeUtils
 import com.example.multitimealarm.util.TimerStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -72,9 +75,24 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
 
     private val pendingEnabled = MutableStateFlow<Map<Long, PendingToggle>>(emptyMap())
 
+    /**
+     * 每分钟对齐一次的心跳。
+     *
+     * 列表里的「下次响铃 HH:mm / M月d日」是订阅那一刻算出来的，只靠数据库变更驱动重算；
+     * 用户在列表页停留过夜、或应用长时间在后台时数据没有变化，文本就会停在旧时刻，
+     * 看起来像"下一次"已经过去了。这里补一条时钟驱动，保证文本随时间前进。
+     */
+    private val minuteTick: Flow<Unit> = flow {
+        while (currentCoroutineContext().isActive) {
+            emit(Unit)
+            // 对齐到下一个整分钟，08:00 这类边界能及时翻页；+50ms 避免整分钟瞬间 delay(0) 空转
+            delay(60_000L - System.currentTimeMillis() % 60_000L + 50L)
+        }
+    }
+
     /** 闹钟列表：启用中按下一次响铃时间升序，已停止沉底；排序与文本计算在后台线程 */
     val tasks: StateFlow<List<TaskListItem>> =
-        combine(repository.observeAllTasks(), pendingEnabled) { list, pending ->
+        combine(repository.observeAllTasks(), pendingEnabled, minuteTick) { list, pending, _ ->
             list.map { entry ->
                 pending[entry.task.id]
                     ?.takeIf { it.value != entry.task.enabled }
