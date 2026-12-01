@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
 
-      # 仅发布 arm64-v8a / armeabi-v7a 正式签名包
+      # 仅发布 arm64-v8a / armeabi-v7a 正式签名包；R8 映射表同版本归档，用于还原线上崩溃栈
       - name: Collect artifacts
         run: |
           TAG="${GITHUB_REF_NAME}"
@@ -82,7 +82,24 @@ jobs:
               cp "$f" "release_apks/MultiTimeAlarm-${TAG}-${abi}.apk"
             fi
           done
+          # mapping.txt 与 APK 必须成对归档：混淆后的崩溃栈只有对应版本的映射表才还原得出
+          MAPPING="app/build/outputs/mapping/release/mapping.txt"
+          if [ -f "$MAPPING" ]; then
+            gzip -9 -c "$MAPPING" > "release_apks/MultiTimeAlarm-${TAG}-mapping.txt.gz"
+            echo "已打包映射表：$(ls -l "release_apks/MultiTimeAlarm-${TAG}-mapping.txt.gz" | awk '{print $5}') 字节"
+          else
+            echo "警告：未生成 mapping.txt（release 未开启 minify？），本次不归档映射表"
+          fi
           ls -la release_apks
+
+      # 映射表单独留一份 Actions 制品（默认保留 90 天），Release 被删时仍可取回
+      - name: Upload mapping artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ github.ref_name }}
+          path: release_apks/*mapping.txt.gz
+          if-no-files-found: warn
+          retention-days: 90
 
       # Release 摘要自动取 CHANGELOG.md 最顶部的小节（## vX.Y.Z 下的内容）
       - name: Extract release notes
@@ -126,5 +143,5 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: 多时闹钟 ${{ github.ref_name }}
           body_path: release_notes.md
-          files: release_apks/*.apk
+          files: release_apks/*
           fail_on_unmatched_files: true
