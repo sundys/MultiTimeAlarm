@@ -158,6 +158,18 @@ private fun AlarmApp(
         }
     }
 
+    // 每次回到前台补发「下个闹钟」常驻通知：它可能被 ROM 清理或被用户划掉，重新发一次即可
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshNextAlarmNotification()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     if (showHistory) {
         AlarmHistoryScreen(
             history = history,

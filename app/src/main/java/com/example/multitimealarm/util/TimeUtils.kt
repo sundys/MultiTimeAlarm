@@ -48,6 +48,27 @@ object TimeUtils {
         }
     }
 
+    /** 周一到周日的单字标签，供星期选择器与文本格式化共用 */
+    val WEEKDAY_SHORT_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
+
+    /** 日期对应的星期文本，如「周一」「周日」（[LocalDate.dayOfWeek] 1=周一 … 7=周日） */
+    fun weekdayText(date: LocalDate): String =
+        "周" + WEEKDAY_SHORT_LABELS[date.dayOfWeek.value - 1]
+
+    /**
+     * 通知栏「下个闹钟」的文本：`12月4号 周五 15:30`；不是今年时带年份 `2027年10月7号 周四 13:15`。
+     *
+     * 用绝对日期而不是「明天 / 3 天后」：常驻通知可能跨天一直挂着，相对说法会过期，
+     * 而「12月4号 周五 15:30」放多久都依然准确。
+     */
+    fun formatNextAlarmText(epochMillis: Long): String {
+        val dateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.systemDefault())
+        val date = dateTime.toLocalDate()
+        val yearPrefix = if (date.year == LocalDate.now().year) "" else "${date.year}年"
+        return "$yearPrefix${date.monthValue}月${date.dayOfMonth}号 " +
+            "${weekdayText(date)} ${HHMM_FORMATTER.format(dateTime)}"
+    }
+
     /**
      * 计算一个时间点的下一次触发时刻（毫秒）。已过期或不可触发时返回 null。
      *

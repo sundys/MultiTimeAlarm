@@ -192,6 +192,16 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteTask(taskId) }
     }
 
+    /**
+     * 补发/刷新设置里开启的「下个闹钟」常驻通知（开关关闭时是空操作）。
+     * 这类通知可能被 ROM 清理或被用户划掉，回到前台时重发一次即可恢复。
+     */
+    fun refreshNextAlarmNotification() {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.multitimealarm.notify.AlarmNotifier.refreshNextAlarmNotification(appContext)
+        }
+    }
+
     /** 清除全部闹钟（含系统注册与数据库），回调清除的数量 */
     fun clearAllAlarms(onDone: (Int) -> Unit) {
         viewModelScope.launch {

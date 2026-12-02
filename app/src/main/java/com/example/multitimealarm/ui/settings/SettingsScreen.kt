@@ -128,6 +128,12 @@ fun SettingsScreen(
     var ringtoneName by remember {
         mutableStateOf(com.example.multitimealarm.util.RingtoneStore.displayName(context))
     }
+    // 「显示通知」开关：通知栏常驻显示下个闹钟（默认关闭）
+    var nextAlarmNotify by remember {
+        mutableStateOf(
+            com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
+        )
+    }
     val versionName = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -165,6 +171,37 @@ fun SettingsScreen(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) {
         notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        // 刚授权成功时把「下个闹钟」通知立即补上，用户不用再切一次开关
+        if (notificationsAllowed && nextAlarmNotify) {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    com.example.multitimealarm.notify.AlarmNotifier.refreshNextAlarmNotification(context)
+                }
+            }
+        }
+    }
+
+    /**
+     * 切换「显示通知」：写入偏好并立即刷新常驻通知。
+     * 未授予通知权限时顺带发起授权（国产 ROM 还要求渠道未被关闭，这里只能引导用户去系统设置）。
+     */
+    fun setNextAlarmNotify(enabled: Boolean) {
+        nextAlarmNotify = enabled
+        com.example.multitimealarm.notify.AlarmNotifier
+            .setNextAlarmNotificationEnabled(context, enabled)
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                com.example.multitimealarm.notify.AlarmNotifier.refreshNextAlarmNotification(context)
+            }
+        }
+        if (enabled && !notificationsAllowed) {
+            if (Build.VERSION.SDK_INT >= 33 && !notificationRequested) {
+                notificationRequested = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                openNotificationSettings(context)
+            }
+        }
     }
 
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -245,6 +282,15 @@ fun SettingsScreen(
                 batteryIgnoring = powerManager.isIgnoringBatteryOptimizations(context.packageName)
                 notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
+                nextAlarmNotify =
+                    com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
+                // 刚从系统设置授权/关闭通知渠道回来：按最新授权状态重发一次常驻通知
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        com.example.multitimealarm.notify.AlarmNotifier
+                            .refreshNextAlarmNotification(context)
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= 31) {
                     exactAlarmAllowed = alarmManager.canScheduleExactAlarms()
                 }
@@ -340,6 +386,24 @@ fun SettingsScreen(
                         runCatching { ringtonePicker.launch(pickerIntent) }
                             .onFailure { openAppDetails(context) }
                     },
+                )
+                SettingDivider()
+                SettingItem(
+                    icon = Icons.Filled.AlarmOn,
+                    iconTint = SettingTint.Green,
+                    title = "显示通知",
+                    subtitle = when {
+                        !notificationsAllowed -> "需要先允许通知权限，否则通知栏不会显示"
+                        nextAlarmNotify -> "通知栏常驻显示下个闹钟的日期、星期与时间"
+                        else -> "在下拉通知栏常驻显示下一个响铃闹钟"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = nextAlarmNotify,
+                            onCheckedChange = { setNextAlarmNotify(it) },
+                        )
+                    },
+                    onClick = { setNextAlarmNotify(!nextAlarmNotify) },
                 )
             }
 

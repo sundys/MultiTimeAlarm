@@ -3,6 +3,7 @@ package com.example.multitimealarm.data
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
+import com.example.multitimealarm.notify.AlarmNotifier
 import com.example.multitimealarm.scheduler.AlarmScheduler
 import com.example.multitimealarm.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
@@ -31,6 +32,15 @@ class AlarmRepository(context: Context) {
     suspend fun getTaskWithTimes(taskId: Long): TaskWithTimes? =
         dao.getTaskWithTimes(taskId)
 
+    /**
+     * 任何会改变「下个闹钟」的写操作之后刷新常驻通知。
+     * 开关没打开时是空操作；刷新失败只记日志，绝不影响闹钟本身。
+     */
+    private suspend fun refreshNextAlarmNotification() {
+        runCatching { AlarmNotifier.refreshNextAlarmNotification(appContext) }
+            .onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
+    }
+
     /** 新建任务并注册其全部时间点（任务与时间点同一事务，避免中途失败留下半个闹钟） */
     suspend fun createTask(task: AlarmTaskEntity, times: List<AlarmTimeEntity>): Long {
         val taskId = db.withTransaction {
@@ -39,6 +49,7 @@ class AlarmRepository(context: Context) {
             id
         }
         AlarmScheduler.rescheduleTask(appContext, taskId)
+        refreshNextAlarmNotification()
         return taskId
     }
 
@@ -53,12 +64,14 @@ class AlarmRepository(context: Context) {
             }
         }
         AlarmScheduler.rescheduleTask(appContext, task.id)
+        refreshNextAlarmNotification()
     }
 
     /** 关闭任务并取消它的全部系统闹钟（开启走 [enableTask]，需要先做可用性校验） */
     suspend fun disableTask(taskId: Long) {
         dao.setTaskEnabled(taskId, false)
         AlarmScheduler.cancelTask(appContext, taskId)
+        refreshNextAlarmNotification()
     }
 
     /**
@@ -95,6 +108,7 @@ class AlarmRepository(context: Context) {
             timeIdsToEnable.forEach { dao.setTimeEnabled(it, true) }
         }
         AlarmScheduler.rescheduleTask(appContext, taskId)
+        refreshNextAlarmNotification()
         return true
     }
 
@@ -130,12 +144,14 @@ class AlarmRepository(context: Context) {
             }
         }
         AlarmScheduler.rescheduleTask(appContext, taskId)
+        refreshNextAlarmNotification()
     }
 
     suspend fun deleteTask(taskId: Long) {
         AlarmScheduler.cancelTask(appContext, taskId)
         val taskWithTimes = dao.getTaskWithTimes(taskId) ?: return
         dao.deleteTask(taskWithTimes.task)
+        refreshNextAlarmNotification()
     }
 
     /** 清除全部闹钟：先取消全部系统闹钟注册，再清空数据库。返回清除的数量 */
@@ -146,7 +162,8 @@ class AlarmRepository(context: Context) {
         com.example.multitimealarm.scheduler.TimerScheduler.cancel(appContext)
         com.example.multitimealarm.util.TimerStore.clear(appContext)
         dao.deleteAllTasks()
-        Log.i("AlarmRepository", "已清除全部闹钟（${all.size} 个）")
+        Log.i(TAG, "已清除全部闹钟（${all.size} 个）")
+        refreshNextAlarmNotification()
         return all.size
     }
 
@@ -176,6 +193,7 @@ class AlarmRepository(context: Context) {
         }
         oldTimeIds.forEach { AlarmScheduler.cancelTime(appContext, it) }
         newTaskIds.forEach { AlarmScheduler.rescheduleTask(appContext, it) }
+        refreshNextAlarmNotification()
         if (parsed.skippedTasks > 0 || parsed.skippedTimes > 0) {
             Log.w(
                 TAG,

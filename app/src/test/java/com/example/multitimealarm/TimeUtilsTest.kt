@@ -310,6 +310,41 @@ class TimeUtilsTest {
     }
 
     @Test
+    fun `weekdayText uses chinese week names`() {
+        // 2026-12-01 是周二，12-04 周五，12-06 周日
+        assertEquals("周二", TimeUtils.weekdayText(LocalDate.of(2026, 12, 1)))
+        assertEquals("周五", TimeUtils.weekdayText(LocalDate.of(2026, 12, 4)))
+        assertEquals("周日", TimeUtils.weekdayText(LocalDate.of(2026, 12, 6)))
+    }
+
+    // 通知栏「下个闹钟」的文本：日期不补零、时间补零、带星期
+    @Test
+    fun `formatNextAlarmText prints month day weekday and padded time`() {
+        val year = LocalDate.now().year
+        val dec4 = LocalDate.of(year, 12, 4)
+        assertEquals(
+            "12月4号 ${TimeUtils.weekdayText(dec4)} 15:30",
+            TimeUtils.formatNextAlarmText(at(year, 12, 4, 15, 30)),
+        )
+        assertEquals(
+            "12月1号 ${TimeUtils.weekdayText(LocalDate.of(year, 12, 1))} 08:05",
+            TimeUtils.formatNextAlarmText(at(year, 12, 1, 8, 5)),
+        )
+    }
+
+    // 跨年的下个闹钟必须带年份，否则「10月7号」会被误读成今年
+    @Test
+    fun `formatNextAlarmText adds year for dates outside the current year`() {
+        val target = LocalDate.of(LocalDate.now().year + 1, 3, 9)
+        val millis = target.atTime(8, 5)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        assertEquals(
+            "${target.year}年3月9号 ${TimeUtils.weekdayText(target)} 08:05",
+            TimeUtils.formatNextAlarmText(millis),
+        )
+    }
+
+    @Test
     fun `monthly keeps the seconds of the time point`() {
         val t = task(TaskType.MONTHLY, monthDays = "1")
         val trigger = TimeUtils.nextTriggerAt(t, time(8, 0, 30), now = at(2026, 8, 20, 10, 0))

@@ -105,5 +105,9 @@ class AlarmReceiver : BroadcastReceiver() {
             // DAILY / WEEKLY / MONTHLY / INTERVAL：重算下一次触发并续订
             else -> AlarmScheduler.rescheduleTask(context, task.id)
         }
+
+        // 响铃后续订或关闭会影响「下个闹钟」，同步刷新常驻通知
+        runCatching { AlarmNotifier.refreshNextAlarmNotification(context) }
+            .onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
     }
 }

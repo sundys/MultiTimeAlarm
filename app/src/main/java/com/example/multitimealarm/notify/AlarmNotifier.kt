@@ -2,6 +2,7 @@ package com.example.multitimealarm.notify
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -23,6 +24,13 @@ object AlarmNotifier {
     /** 前台服务启动失败时的兜底通知 id（与 RingService 的响铃/错过通知错开） */
     private const val FALLBACK_NOTIFICATION_ID = 1003
 
+    /** 「下个闹钟」常驻通知：渠道与 id 都与响铃通知分开，可单独开关 */
+    private const val NEXT_ALARM_CHANNEL_ID = "next_alarm"
+    private const val NEXT_ALARM_NOTIFICATION_ID = 1004
+
+    private const val PREFS_NAME = "app_settings"
+    private const val KEY_NEXT_ALARM_NOTIFY = "next_alarm_notify"
+
     fun ensureChannel(context: Context) {
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -36,6 +44,110 @@ object AlarmNotifier {
         }
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(channel)
+    }
+
+    /**
+     * 「下个闹钟」常驻通知的渠道：低优先级、无声无振动。
+     *
+     * 刻意不用 IMPORTANCE_MIN：MIUI / ColorOS / EMUI 等 ROM 会把 MIN 渠道的通知折叠进
+     * 「不重要通知」，或在部分版本里直接不显示，用户就看不到下个闹钟了。
+     * 渠道重要性创建后不可修改，因此这里固定 LOW，只保留通知栏可见、不打扰。
+     */
+    private fun ensureNextAlarmChannel(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(NEXT_ALARM_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            NEXT_ALARM_CHANNEL_ID,
+            "下个闹钟",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "在下拉通知栏常驻显示下一个响铃闹钟的日期与时间"
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        runCatching { manager.createNotificationChannel(channel) }
+    }
+
+    /** 设置页开关：是否常驻显示「下个闹钟」通知（默认关闭，升级后不打扰用户） */
+    fun isNextAlarmNotificationEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_NEXT_ALARM_NOTIFY, false)
+
+    fun setNextAlarmNotificationEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NEXT_ALARM_NOTIFY, enabled).apply()
+    }
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /**
+     * 刷新「下个闹钟」常驻通知。
+     *
+     * 需要在这些时机调用：开关变化、新建 / 修改 / 启停 / 删除闹钟、恢复备份、
+     * 开机或系统时间变化后的重调度、闹钟响铃后重新排程、应用冷启动。
+     *
+     * 文本用绝对日期（`12月4号 周五 15:30`），通知长期挂着也不会跨天失真；
+     * 下一次闹钟变化时会被重新刷新。
+     */
+    suspend fun refreshNextAlarmNotification(context: Context) {
+        val appContext = context.applicationContext
+        if (!isNextAlarmNotificationEnabled(appContext)) {
+            runCatching {
+                NotificationManagerCompat.from(appContext).cancel(NEXT_ALARM_NOTIFICATION_ID)
+            }
+            return
+        }
+        // 任何数据库/计算异常都不应影响闹钟本身，最坏情况只是这条通知不更新
+        val next = runCatching {
+            com.example.multitimealarm.data.AppDatabase.getInstance(appContext).alarmDao()
+                .getEnabledTasks()
+                .flatMap { entry ->
+                    entry.times.mapNotNull { time ->
+                        com.example.multitimealarm.util.TimeUtils.nextTriggerAt(entry.task, time)
+                    }
+                }
+                .minOrNull()
+        }.getOrNull()
+        val text = if (next != null) {
+            "下个闹钟 " + com.example.multitimealarm.util.TimeUtils.formatNextAlarmText(next)
+        } else {
+            "暂无已开启的闹钟"
+        }
+        postNextAlarmNotification(appContext, text)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postNextAlarmNotification(context: Context, text: String) {
+        if (!canPostNotifications(context)) return
+        ensureNextAlarmChannel(context)
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent(context, com.example.multitimealarm.MainActivity::class.java)
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            NEXT_ALARM_NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, NEXT_ALARM_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("多时闹钟")
+            .setContentText(text)
+            // 国产 ROM 常把通知内容行压窄，长文本用 BigText 展开仍可完整看到
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setContentIntent(contentIntent)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NEXT_ALARM_NOTIFICATION_ID, notification)
+        }
     }
 
     /** 是否允许全屏意图（Android 14+ 需用户授权，低版本默认允许） */

@@ -34,6 +34,12 @@ class MultiTimeAlarmApp : Application() {
             }.onFailure {
                 Log.e("MultiTimeAlarmApp", "倒计时恢复失败", it)
             }
+            // 常驻通知跟随最新的下个闹钟（设置里开启时才显示）
+            runCatching {
+                AlarmNotifier.refreshNextAlarmNotification(this@MultiTimeAlarmApp)
+            }.onFailure {
+                Log.w("MultiTimeAlarmApp", "刷新下个闹钟通知失败", it)
+            }
         }
     }
 }

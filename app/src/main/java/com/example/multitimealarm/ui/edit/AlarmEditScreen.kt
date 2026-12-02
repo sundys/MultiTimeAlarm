@@ -61,13 +61,14 @@ import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.ui.components.SettingDivider
 import com.example.multitimealarm.ui.components.SettingSection
 import com.example.multitimealarm.util.LunarDateUtils
+import com.example.multitimealarm.util.TimeUtils
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /** 编辑页内部的时间行（id=0 表示尚未入库的新增时间点） */
 private data class TimeRow(val id: Long, val hour: Int, val minute: Int, val second: Int, val enabled: Boolean)
 
-private val WEEKDAY_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
+private val WEEKDAY_LABELS = TimeUtils.WEEKDAY_SHORT_LABELS
 
 /** 提醒类型选项（顺序即展示顺序） */
 private val TYPE_OPTIONS = listOf(
@@ -89,7 +90,7 @@ private fun IntervalUnit.label(): String = when (this) {
 
 
 /** 日期对应的星期文本，如「周一」「周日」（DayOfWeek 1=周一 … 7=周日） */
-private fun LocalDate.weekdayText(): String = "周" + WEEKDAY_LABELS[dayOfWeek.value - 1]
+private fun LocalDate.weekdayText(): String = TimeUtils.weekdayText(this)
 
 /** 时间点文本：秒为 0 时省略秒，与列表页显示习惯一致 */
 private fun formatTimeText(hour: Int, minute: Int, second: Int): String =

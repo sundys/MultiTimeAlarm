@@ -48,6 +48,11 @@ class BootReceiver : BroadcastReceiver() {
                     com.example.multitimealarm.util.UpdateDownloader
                         .cleanupInstalledApks(context.applicationContext)
                 }.onFailure { Log.w(TAG, "清理安装包失败", it) }
+                // 系统事件后「下个闹钟」可能整体变了，刷新常驻通知
+                runCatching {
+                    com.example.multitimealarm.notify.AlarmNotifier
+                        .refreshNextAlarmNotification(context.applicationContext)
+                }.onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
             } finally {
                 pendingResult.finish()
             }
