@@ -92,18 +92,27 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 闹钟列表：启用中按下一次响铃时间升序，已停止沉底；排序与文本计算在后台线程 */
     val tasks: StateFlow<List<TaskListItem>> =
-        combine(repository.observeAllTasks(), pendingEnabled, minuteTick) { list, pending, _ ->
-            list.map { entry ->
+        combine(
+            repository.observeAllTasks(),
+            pendingEnabled,
+            minuteTick,
+            // 节假日数据变化（首次同步 / 年度更新 / 手动更新）后列表要立刻按新规则重算
+            repository.observeHolidayCalendar(),
+        ) { list, pending, _, holidayCalendar ->
+            val applied = list.map { entry ->
                 pending[entry.task.id]
                     ?.takeIf { it.value != entry.task.enabled }
                     ?.let { entry.copy(task = entry.task.copy(enabled = it.value)) }
                     ?: entry
             }
+            applied to holidayCalendar
         }
-            .map { list ->
+            .map { (list, holidayCalendar) ->
                 list.map { entry ->
                     val next = entry.times
-                        .mapNotNull { time -> TimeUtils.nextTriggerAt(entry.task, time) }
+                        .mapNotNull { time ->
+                            TimeUtils.nextTriggerAt(entry.task, time, calendar = holidayCalendar)
+                        }
                         .minOrNull()
                     TaskListItem(
                         data = entry,

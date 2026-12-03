@@ -12,9 +12,9 @@ enum class TaskType { DAILY, WEEKLY, MONTHLY, INTERVAL, ONCE }
  * [LUNAR_YEAR] 按农历年推进：每年农历同月同日提醒（生日等场景），
  * 该年没有所选的闰月时按普通月处理，小月没有三十时取该月最后一天。
  *
- * [SHIFT] 轮班：把「开始日期」起的连续 [AlarmTaskEntity.intervalValue] 天当作一轮，
- * 在每轮最后一天提醒（开始日期本身不提醒）。例如每 3 天一轮、12/1 开始，
- * 则 12/3、12/6、12/9 … 提醒；日期按实际日历天数推进，跨月/闰年不受影响。
+ * [SHIFT] 轮班：从「开始日期」起每隔 [AlarmTaskEntity.intervalValue] 天提醒一次，
+ * 开始日期本身不提醒。例如 12/3 开始、每隔 6 天，则 12/9、12/15、12/21 …
+ * 提醒；日期按实际日历天数推进，跨月/闰年不受影响。
  */
 enum class IntervalUnit { MINUTE, HOUR, DAY, MONTH, LUNAR_YEAR, SHIFT }
 
@@ -27,6 +27,12 @@ enum class IntervalUnit { MINUTE, HOUR, DAY, MONTH, LUNAR_YEAR, SHIFT }
  * - INTERVAL：[intervalMinutes] 间隔分钟数，时间点作为起始锚点；[intervalStartEpochDay] 为循环开始日期
  * - ONCE：[dateEpochDay] 所有时间点共用的目标日期
  * - DAILY：无附加字段
+ *
+ * 排除规则（仅 DAILY / WEEKLY 生效，数据来自本地节假日库）：
+ * - [skipHolidays]：法定放假日不响铃
+ * - [skipWeekends]：周六、周日不响铃
+ * - [ringOnMakeUpDays]：调休补班日照常响铃，优先级高于 [skipWeekends]；
+ *   按星期类型下即使补班日不是所选星期也会响
  *
  * 贪睡配置：[snoozeMinutes] 贪睡间隔（分钟）；[snoozeMaxCount] 贪睡次数上限，0 表示不限。
  */
@@ -56,6 +62,12 @@ data class AlarmTaskEntity(
      */
     val intervalStartEpochDay: Long? = null,
     val dateEpochDay: Long? = null,
+    /** 排除规则：法定节假日不响铃（仅每天 / 按星期） */
+    val skipHolidays: Boolean = false,
+    /** 排除规则：周末不响铃（仅每天 / 按星期） */
+    val skipWeekends: Boolean = false,
+    /** 补班日正常响铃：压过周末规则，调休上班的日子一定响（仅每天 / 按星期） */
+    val ringOnMakeUpDays: Boolean = false,
     val enabled: Boolean = true,
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 5,
@@ -68,6 +80,10 @@ data class AlarmTaskEntity(
     val note: String = "",
     val createdAt: Long = System.currentTimeMillis(),
 ) {
+    /** 该类型是否支持法定假日 / 周末排除规则 */
+    val supportsExclusion: Boolean
+        get() = type == TaskType.DAILY || type == TaskType.WEEKLY
+
     companion object {
         /** 星期位掩码：周一=bit0 … 周日=bit6 */
         const val MASK_EVERY_DAY = 0b01111111

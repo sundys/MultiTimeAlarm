@@ -317,14 +317,26 @@ private fun TaskCard(
     }
 }
 
-/** 副行：下次响铃日期 · 提醒类型 · 时间点数（· 备注） */
+/** 副行：下次响铃日期 · 提醒类型 · 时间点数（· 排除规则 · 备注） */
 private fun subtitleOf(item: TaskListItem): String {
     val parts = mutableListOf<String>()
     item.nextDateText?.let { parts += it }
     parts += typeText(item.data)
     parts += "${item.data.times.size}个时间点"
+    exclusionText(item.data.task)?.let { parts += it }
     item.data.task.note.takeIf { it.isNotBlank() }?.let { parts += "备注：$it" }
     return parts.joinToString(" · ")
+}
+
+/** 排除规则摘要：三个开关都关时返回 null，不占副行空间 */
+private fun exclusionText(task: com.example.multitimealarm.data.AlarmTaskEntity): String? {
+    if (!task.supportsExclusion) return null
+    val labels = buildList {
+        if (task.skipHolidays) add("节假日停")
+        if (task.skipWeekends) add("周末停")
+        if (task.ringOnMakeUpDays) add("补班响")
+    }
+    return labels.takeIf { it.isNotEmpty() }?.joinToString("/")
 }
 
 private fun typeText(item: TaskWithTimes): String = when (item.task.type) {
@@ -357,8 +369,8 @@ private fun typeText(item: TaskWithTimes): String = when (item.task.type) {
             val step = item.task.intervalValue
             if (step > 1L) "每${step}个农历年农历$monthDay" else "每年农历$monthDay"
         }
-        // 轮班：每 N 天一轮，在每轮最后一天提醒
-        com.example.multitimealarm.data.IntervalUnit.SHIFT -> "每${item.task.intervalValue}天一轮班"
+        // 轮班：从开始日期起每隔 N 天提醒一次（开始日期本身不提醒）
+        com.example.multitimealarm.data.IntervalUnit.SHIFT -> "每${item.task.intervalValue}天轮班"
         else -> {
             val unitLabel = when (item.task.intervalUnit) {
                 com.example.multitimealarm.data.IntervalUnit.MINUTE -> "分钟"

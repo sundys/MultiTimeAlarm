@@ -16,8 +16,9 @@ object AlarmBackup {
 
     private const val APP_TAG = "MultiTimeAlarm"
 
-    /** 格式版本：v1 无 createdAt；v2 起写入 createdAt；v3 起写入 isCountdown；v4 起写入 intervalStartEpochDay */
-    private const val FORMAT_VERSION = 4
+    /** 格式版本：v1 无 createdAt；v2 起写入 createdAt；v3 起写入 isCountdown；
+     *  v4 起写入 intervalStartEpochDay；v5 起写入节假日排除规则 */
+    private const val FORMAT_VERSION = 5
 
     /** 允许的日期范围（1900-01-01 ~ 2200-12-31），超出视为损坏数据 */
     private val MIN_EPOCH_DAY = LocalDate.of(1900, 1, 1).toEpochDay()
@@ -64,6 +65,10 @@ object AlarmBackup {
             o.put("snoozeMaxCount", entry.task.snoozeMaxCount)
             o.put("isNap", entry.task.isNap)
             o.put("isCountdown", entry.task.isCountdown)
+            // 节假日排除规则：旧版本备份没有这三个字段，恢复时按关闭处理
+            o.put("skipHolidays", entry.task.skipHolidays)
+            o.put("skipWeekends", entry.task.skipWeekends)
+            o.put("ringOnMakeUpDays", entry.task.ringOnMakeUpDays)
             o.put("note", entry.task.note)
             // createdAt 用于恢复后保持列表顺序；时间点的 snoozeCount 属于"上次响铃后的临时状态"，
             // 有意不备份，恢复后从 0 开始
@@ -174,6 +179,13 @@ object AlarmBackup {
                         intervalUnit = intervalUnit,
                         intervalStartEpochDay = intervalStartEpochDay,
                         dateEpochDay = dateEpochDay,
+                        // 排除规则只对每天 / 按星期有意义，其他类型恢复时强制关闭，避免脏数据误导界面
+                        skipHolidays = (type == TaskType.DAILY || type == TaskType.WEEKLY) &&
+                            o.optBoolean("skipHolidays", false),
+                        skipWeekends = (type == TaskType.DAILY || type == TaskType.WEEKLY) &&
+                            o.optBoolean("skipWeekends", false),
+                        ringOnMakeUpDays = (type == TaskType.DAILY || type == TaskType.WEEKLY) &&
+                            o.optBoolean("ringOnMakeUpDays", false),
                         enabled = o.optBoolean("enabled", true),
                         vibrate = o.optBoolean("vibrate", true),
                         snoozeMinutes = o.optInt("snoozeMinutes", 5).coerceIn(1, 999),

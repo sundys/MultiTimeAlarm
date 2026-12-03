@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
@@ -249,6 +250,21 @@ fun SettingsScreen(
     }
 
     var statusText by remember { mutableStateOf<String?>(null) }
+    // 操作结果是否为错误：错误用主题错误色显示，避免「更新失败」看起来像成功提示
+    var statusIsError by remember { mutableStateOf(false) }
+    // ===== 法定节假日数据 =====
+    var holidayYears by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var holidayUpdating by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        holidayYears = runCatching {
+            com.example.multitimealarm.data.HolidayRepository(context).years()
+        }.getOrDefault(emptyList())
+    }
+    /** 统一写操作结果，同时标记是否为错误 */
+    fun showStatus(message: String, isError: Boolean = false) {
+        statusText = message
+        statusIsError = isError
+    }
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     // 下载完成但"安装未知应用"未授权时暂存安装包，授权返回后自动续装
@@ -289,8 +305,8 @@ fun SettingsScreen(
                             out.write(json.toByteArray(Charsets.UTF_8))
                         } ?: throw IllegalStateException("无法写入文件")
                     }
-                }.onSuccess { statusText = "备份成功" }
-                    .onFailure { statusText = "备份失败：${it.message}" }
+                }.onSuccess { showStatus("备份成功") }
+                    .onFailure { showStatus("备份失败：${it.message}", isError = true) }
             }
         }
     }
@@ -306,7 +322,7 @@ fun SettingsScreen(
                         } ?: throw IllegalStateException("无法读取文件")
                     }
                 }.onSuccess { json -> pendingRestoreJson = json }
-                    .onFailure { statusText = "读取备份失败：${it.message}" }
+                    .onFailure { showStatus("读取备份失败：${it.message}", isError = true) }
             }
         }
     }
@@ -678,6 +694,77 @@ fun SettingsScreen(
                     value = "v$versionName",
                     onClick = { showAboutDialog = true },
                 )
+                SettingDivider()
+                // 手动更新节假日库：平时由首次打开与每年 11-25 自动同步，这里给一个可自证的入口
+                SettingItem(
+                    icon = Icons.Filled.Event,
+                    iconTint = SettingTint.Amber,
+                    title = "更新法定假日",
+                    subtitle = when {
+                        holidayUpdating -> "正在从网络获取放假与补班安排…"
+                        holidayYears.isEmpty() -> "尚未同步，点击联网获取全年放假与补班日期"
+                        else -> "已保存 ${holidayYears.joinToString("、")} 年的放假与补班数据"
+                    },
+                    value = when {
+                        holidayUpdating -> "更新中"
+                        holidayYears.isEmpty() -> "未同步"
+                        holidayYears.size == 1 -> holidayYears.first().toString()
+                        else -> "${holidayYears.minOrNull()}-${holidayYears.maxOrNull()}"
+                    },
+                    onClick = {
+                        if (holidayUpdating) return@SettingItem
+                        holidayUpdating = true
+                        showStatus("正在更新法定假日数据…")
+                        scope.launch {
+                            val today = java.time.LocalDate.now()
+                            // 当年 + 次年：次年安排通常在 11 月下旬公布，提前拿到也不影响当年
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    com.example.multitimealarm.data.HolidayUpdater.refresh(
+                                        context, listOf(today.year, today.year + 1),
+                                    ).also {
+                                        // 11/25 之后次年仍缺失时，交给系统每天凌晨自动重试
+                                        com.example.multitimealarm.data.HolidayUpdater
+                                            .syncRetryState(context)
+                                    }
+                                }
+                            }
+                            holidayUpdating = false
+                            holidayYears = runCatching {
+                                com.example.multitimealarm.data.HolidayRepository(context).years()
+                            }.getOrDefault(holidayYears)
+                            result.onSuccess { r ->
+                                when {
+                                    r.success -> showStatus(
+                                        "法定假日已更新：${r.totalDays} 条" +
+                                            "（${r.syncedYears.joinToString("、")} 年）"
+                                    )
+                                    // 当年已更新、只有次年还没公布：这不是错误，不用红色提示
+                                    r.syncedYears.isNotEmpty() &&
+                                        r.failedYears.all { it > today.year } &&
+                                        r.notPublishedYears.isNotEmpty() -> showStatus(
+                                        "当年法定假日已更新（${r.totalDays} 条）；" +
+                                            "${r.failedYears.joinToString("、")} 年安排尚未公布，可稍后再更新"
+                                    )
+                                    r.syncedYears.isNotEmpty() -> showStatus(
+                                        "已更新 ${r.syncedYears.joinToString("、")} 年；" +
+                                            "${r.failedYears.joinToString("、")} 年获取失败：" +
+                                            (r.message ?: "请稍后重试"),
+                                        isError = true,
+                                    )
+                                    else -> showStatus(
+                                        "更新失败：${r.message ?: "请稍后重试"}",
+                                        isError = true,
+                                    )
+                                }
+                            }.onFailure {
+                                // 技术细节只写日志，界面给一句能看懂的话
+                                Log.w("HolidayUpdate", "手动更新法定假日失败", it)
+                                showStatus("更新失败，请稍后重试", isError = true)
+                            }
+                        }
+                    },
+                )
             }
 
             statusText?.let {
@@ -685,7 +772,8 @@ fun SettingsScreen(
                     text = it,
                     modifier = Modifier.padding(start = 4.dp, top = 14.dp),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (statusIsError) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
                 )
             }
             Spacer(Modifier.height(24.dp))
@@ -702,7 +790,8 @@ fun SettingsScreen(
                     val json2 = json
                     pendingRestoreJson = null
                     onRestoreJson(json2) { count, err ->
-                        statusText = if (err == null) "已恢复 $count 个闹钟" else "恢复失败：$err"
+                        if (err == null) showStatus("已恢复 $count 个闹钟")
+                        else showStatus("恢复失败：$err", isError = true)
                     }
                 }) { Text("恢复") }
             },
@@ -720,7 +809,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
-                    onClearAll { count -> statusText = "已清除 $count 个闹钟" }
+                    onClearAll { count -> showStatus("已清除 $count 个闹钟") }
                 }) { Text("清除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {

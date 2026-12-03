@@ -29,13 +29,20 @@ class Converters {
 }
 
 @Database(
-    entities = [AlarmTaskEntity::class, AlarmTimeEntity::class, AlarmHistoryEntity::class],
-    version = 12,
+    entities = [
+        AlarmTaskEntity::class,
+        AlarmTimeEntity::class,
+        AlarmHistoryEntity::class,
+        HolidayEntity::class,
+    ],
+    version = 13,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun alarmDao(): AlarmDao
+
+    abstract fun holidayDao(): HolidayDao
 
     companion object {
         @Volatile
@@ -170,6 +177,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v12 -> v13：新增法定节假日排除规则与本地节假日库。
+         *
+         * 三个开关默认关闭，升级后已有闹钟的行为不变；节假日表初始为空，
+         * 首次联网同步前所有日期都按普通日期处理（不会因为缺数据而停摆）。
+         */
+        private val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `alarm_tasks` ADD COLUMN `skipHolidays` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `alarm_tasks` ADD COLUMN `skipWeekends` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `alarm_tasks` ADD COLUMN `ringOnMakeUpDays` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `holiday_days` (" +
+                        "`epochDay` INTEGER PRIMARY KEY NOT NULL, " +
+                        "`year` INTEGER NOT NULL, " +
+                        "`holiday` INTEGER NOT NULL, " +
+                        "`name` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_holiday_days_year` " +
+                        "ON `holiday_days` (`year`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -189,6 +221,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
+                        MIGRATION_12_13,
                     )
                     .build()
                     .also { instance = it }

@@ -7,6 +7,7 @@ import com.example.multitimealarm.notify.AlarmNotifier
 import com.example.multitimealarm.scheduler.AlarmScheduler
 import com.example.multitimealarm.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 /**
  * 数据仓库：写操作后统一触发对应任务的重新调度，
@@ -23,6 +24,15 @@ class AlarmRepository(context: Context) {
     }
 
     fun observeAllTasks(): Flow<List<TaskWithTimes>> = dao.observeAllTasks()
+
+    /** 节假日视图（响应式）：同步或手动更新后，列表里的「下次响铃」立即重算 */
+    fun observeHolidayCalendar(): Flow<HolidayCalendar> =
+        db.holidayDao().observeAll().map { HolidayCalendar.from(it) }
+
+    suspend fun loadHolidayCalendar(): HolidayCalendar =
+        HolidayCalendar.from(db.holidayDao().getAll())
+
+    suspend fun holidayYears(): List<Int> = db.holidayDao().getYears()
 
     /** 响铃历史（最近 500 条，新的在前） */
     fun observeHistory(): Flow<List<AlarmHistoryEntity>> = dao.observeHistory()
@@ -91,6 +101,9 @@ class AlarmRepository(context: Context) {
         val entry = dao.getTaskWithTimes(taskId) ?: return false
         if (entry.times.isEmpty()) return false
         val now = System.currentTimeMillis()
+        // 节假日数据参与「是否有未来触发时刻」的判断：仅剩假日 / 周末的任务不能算开启成功
+        val calendar = runCatching { HolidayCalendar.from(db.holidayDao().getAll()) }
+            .getOrDefault(HolidayCalendar.EMPTY)
         val enabledTask = entry.task.copy(enabled = true)
         val timeIdsToEnable: List<Long> = if (entry.task.type == TaskType.ONCE) {
             // 日期早于今天、或日期是今天但时间都已过去：一个未来时间点都不剩，需要用户重新编辑
@@ -102,7 +115,11 @@ class AlarmRepository(context: Context) {
         } else {
             // 只恢复能真正触发的时间点，同时挡掉星期掩码/间隔配置本身无效的旧数据
             entry.times
-                .filter { TimeUtils.nextTriggerAt(enabledTask, it.copy(enabled = true), now) != null }
+                .filter {
+                    TimeUtils.nextTriggerAt(
+                        enabledTask, it.copy(enabled = true), now, calendar,
+                    ) != null
+                }
                 .map { it.id }
         }
         if (timeIdsToEnable.isEmpty()) return false

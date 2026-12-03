@@ -64,6 +64,11 @@
             android:name=".scheduler.TimerReceiver"
             android:exported="false" />
 
+        <!-- 每年 11-25 自动更新法定节假日数据（由本应用的 AlarmManager 闹钟触发） -->
+        <receiver
+            android:name=".scheduler.HolidayUpdateReceiver"
+            android:exported="false" />
+
         <!-- 系统事件重调度：开机、App 更新（更新会清空本包全部闹钟）、时区与系统时间变更、
              重新授予精确闹钟权限（撤权时系统会删掉本包全部精确闹钟） -->
         <receiver

@@ -29,6 +29,9 @@ class AlarmBackupTest {
         intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
         intervalStartEpochDay: Long? = null,
         dateEpochDay: Long? = null,
+        skipHolidays: Boolean = false,
+        skipWeekends: Boolean = false,
+        ringOnMakeUpDays: Boolean = false,
         enabled: Boolean = true,
         isNap: Boolean = false,
         isCountdown: Boolean = false,
@@ -41,7 +44,10 @@ class AlarmBackupTest {
         monthLastDay = monthLastDay,
         intervalMinutes = intervalMinutes, intervalValue = intervalValue, intervalUnit = intervalUnit,
         intervalStartEpochDay = intervalStartEpochDay,
-        dateEpochDay = dateEpochDay, enabled = enabled,
+        dateEpochDay = dateEpochDay,
+        skipHolidays = skipHolidays, skipWeekends = skipWeekends,
+        ringOnMakeUpDays = ringOnMakeUpDays,
+        enabled = enabled,
         isNap = isNap, isCountdown = isCountdown,
         note = note, snoozeMinutes = snoozeMinutes, snoozeMaxCount = snoozeMaxCount,
         createdAt = createdAt,
@@ -119,6 +125,39 @@ class AlarmBackupTest {
         assertEquals(IntervalUnit.SHIFT, shift.intervalUnit)
         assertEquals(3L, shift.intervalValue)
         assertEquals(20_650L, shift.intervalStartEpochDay)
+    }
+
+    @Test
+    fun `round trip keeps holiday exclusion rules`() {
+        val source = listOf(
+            TaskWithTimes(
+                task(
+                    "上班提醒", type = TaskType.WEEKLY, weekdaysMask = AlarmTaskEntity.MASK_WEEKDAYS,
+                    skipHolidays = true, skipWeekends = true, ringOnMakeUpDays = true,
+                ),
+                listOf(time(8, 0)),
+            ),
+        )
+        val restored = AlarmBackup.decode(AlarmBackup.encode(source)).entries.single().task
+        assertTrue(restored.skipHolidays)
+        assertTrue(restored.skipWeekends)
+        assertTrue(restored.ringOnMakeUpDays)
+    }
+
+    @Test
+    fun `exclusion rules on unsupported types are dropped on decode`() {
+        // 按月 / 间隔 / 单次不参与排除规则，备份里即使带着开关也应恢复成关闭
+        val source = listOf(
+            TaskWithTimes(
+                task(
+                    "月供", type = TaskType.MONTHLY, monthDays = "1",
+                    skipHolidays = true, skipWeekends = true, ringOnMakeUpDays = true,
+                ),
+                listOf(time(9, 0)),
+            ),
+        )
+        val restored = AlarmBackup.decode(AlarmBackup.encode(source)).entries.single().task
+        assertTrue(!restored.skipHolidays && !restored.skipWeekends && !restored.ringOnMakeUpDays)
     }
 
     @Test

@@ -8,6 +8,7 @@ import android.util.Log
 import com.example.multitimealarm.data.AlarmTaskEntity
 import com.example.multitimealarm.data.AlarmTimeEntity
 import com.example.multitimealarm.data.AppDatabase
+import com.example.multitimealarm.data.HolidayCalendar
 import com.example.multitimealarm.util.TimeUtils
 
 /**
@@ -35,11 +36,15 @@ object AlarmScheduler {
 
     /** 重新调度一个任务的所有时间点，并顺手清理已过期的一次性时间点 */
     suspend fun rescheduleTask(context: Context, taskId: Long) {
-        val dao = AppDatabase.getInstance(context).alarmDao()
+        val db = AppDatabase.getInstance(context)
+        val dao = db.alarmDao()
         val taskWithTimes = dao.getTaskWithTimes(taskId) ?: return
         val task = taskWithTimes.task
         // 整轮用同一个 now，避免逐个时间点取时导致前后判定基准不一致
         val now = System.currentTimeMillis()
+        // 节假日数据每次重排读一次：整批时间点用同一份视图，避免中途数据更新造成前后不一致
+        val calendar = runCatching { HolidayCalendar.from(db.holidayDao().getAll()) }
+            .getOrDefault(HolidayCalendar.EMPTY)
 
         var scheduledAny = false
         for (time in taskWithTimes.times) {
@@ -47,7 +52,7 @@ object AlarmScheduler {
             // 用户点了贪睡后再发生一次重排（冷启动、改配置），贪睡闹钟不应被顺手取消
             cancelTime(context, time.id, includeSnooze = false)
             if (task.enabled && time.enabled) {
-                val triggerAt = TimeUtils.nextTriggerAt(task, time, now)
+                val triggerAt = TimeUtils.nextTriggerAt(task, time, now, calendar)
                 if (triggerAt != null) {
                     scheduleTime(context, time.id, triggerAt)
                     Log.i(TAG, "已调度 时间点=${time.id} 触发=${java.util.Date(triggerAt)}")

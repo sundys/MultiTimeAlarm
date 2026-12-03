@@ -52,10 +52,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.multitimealarm.data.AlarmTaskEntity
 import com.example.multitimealarm.data.AlarmTimeEntity
+import com.example.multitimealarm.data.HolidayCalendar
+import com.example.multitimealarm.data.HolidayRepository
 import com.example.multitimealarm.data.IntervalUnit
 import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.ui.components.SettingDivider
@@ -127,6 +130,20 @@ fun AlarmEditScreen(
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(TaskType.DAILY) }
     var weekdaysMask by remember { mutableStateOf(AlarmTaskEntity.MASK_EVERY_DAY) }
+    // 排除规则（仅每天 / 按星期）：法定假日、周末、补班
+    var skipHolidays by remember { mutableStateOf(false) }
+    var skipWeekends by remember { mutableStateOf(false) }
+    var ringOnMakeUpDays by remember { mutableStateOf(false) }
+    // 本地节假日数据：用于保存时判断「是否还有未来的有效触发时刻」以及提示数据覆盖年份
+    val context = LocalContext.current
+    var holidayCalendar by remember { mutableStateOf(HolidayCalendar.EMPTY) }
+    var holidayYears by remember { mutableStateOf<List<Int>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        val repository = HolidayRepository(context)
+        holidayCalendar = runCatching { repository.loadCalendar() }
+            .getOrDefault(HolidayCalendar.EMPTY)
+        holidayYears = runCatching { repository.years() }.getOrDefault(emptyList())
+    }
     var monthDaysText by remember { mutableStateOf("1") }
     var monthLastDay by remember { mutableStateOf(false) }
     var intervalValueText by remember { mutableStateOf("2") }
@@ -153,6 +170,9 @@ fun AlarmEditScreen(
                 name = loaded.task.name
                 type = loaded.task.type
                 weekdaysMask = loaded.task.weekdaysMask
+                skipHolidays = loaded.task.skipHolidays
+                skipWeekends = loaded.task.skipWeekends
+                ringOnMakeUpDays = loaded.task.ringOnMakeUpDays
                 monthLastDay = loaded.task.monthLastDay
                 monthDaysText = if (loaded.task.monthLastDay) {
                     ""
@@ -296,6 +316,8 @@ fun AlarmEditScreen(
                                 return@Button
                             }
 
+                            val supportsExclusion =
+                                type == TaskType.DAILY || type == TaskType.WEEKLY
                             val task = AlarmTaskEntity(
                                 id = taskId ?: 0L,
                                 name = name.ifBlank { "定时提醒" },
@@ -311,6 +333,10 @@ fun AlarmEditScreen(
                                 intervalUnit = if (type == TaskType.INTERVAL) intervalUnit else IntervalUnit.MINUTE,
                                 intervalStartEpochDay = if (type == TaskType.INTERVAL) intervalStartEpochDay else null,
                                 dateEpochDay = if (type == TaskType.ONCE) dateEpochDay else null,
+                                // 排除规则只对每天 / 按星期生效，切换类型后不保留无效开关
+                                skipHolidays = supportsExclusion && skipHolidays,
+                                skipWeekends = supportsExclusion && skipWeekends,
+                                ringOnMakeUpDays = supportsExclusion && ringOnMakeUpDays,
                                 // 启用状态不在这里选：保存时按"是否存在未来触发时刻"自动决定
                                 enabled = true,
                                 vibrate = vibrate,
@@ -329,7 +355,9 @@ fun AlarmEditScreen(
                             // 保存时只要还存在未来的触发时刻就自动启用（不再依赖编辑页开关），
                             // 全部时间点都已过期或被关闭时才保存为停用
                             val hasFuture = timeEntities.any { time ->
-                                com.example.multitimealarm.util.TimeUtils.nextTriggerAt(task, time) != null
+                                com.example.multitimealarm.util.TimeUtils.nextTriggerAt(
+                                    task, time, calendar = holidayCalendar,
+                                ) != null
                             }
                             val finalTask = task.copy(enabled = hasFuture)
                             onSave(finalTask, timeEntities, removedIds.toList())
@@ -631,13 +659,13 @@ fun AlarmEditScreen(
                                 }
                                 IntervalUnit.SHIFT -> {
                                     val step = (intervalValueText.toLongOrNull() ?: 0L).coerceAtLeast(1L)
-                                    // 列出前 3 轮的最后一天，让「每轮最后一天提醒」的落点一目了然
+                                    // 列出前 3 次提醒日：开始日期 + k × step（开始日期本身不提醒）
                                     val preview = (1L..3L).joinToString("、") { k ->
-                                        startDate.plusDays(k * step - 1)
+                                        startDate.plusDays(k * step)
                                             .format(DateTimeFormatter.ofPattern("M月d日"))
                                     }
                                     "从 " + startDate.format(DateTimeFormatter.ofPattern("yyyy年M月d日")) +
-                                        " 起，每 $step 天为一轮，在每轮最后一天提醒：$preview …；" +
+                                        " 起，每隔 $step 天提醒：$preview …；" +
                                         "按实际日历天数计算，跨月、闰年自动对齐" +
                                         if (pickedLunarDate) "。想每年农历同日提醒，把单位改为「年」" else ""
                                 }
@@ -690,6 +718,47 @@ fun AlarmEditScreen(
                                 }
                             }
                         }
+                    }
+
+                    // 排除规则：法定假日 / 周末 / 补班，只对「每天」「按星期」生效
+                    if (type == TaskType.DAILY || type == TaskType.WEEKLY) {
+                        androidx.compose.material3.HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                        Text(
+                            text = "排除规则",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        CompactSwitchRow(
+                            title = "法定节假日不响铃",
+                            subtitle = "法定放假期间不提醒，补班日不受影响",
+                            checked = skipHolidays,
+                            onCheckedChange = { skipHolidays = it },
+                        )
+                        CompactSwitchRow(
+                            title = "周末不响铃",
+                            subtitle = "周六、周日不提醒",
+                            checked = skipWeekends,
+                            onCheckedChange = { skipWeekends = it },
+                        )
+                        CompactSwitchRow(
+                            title = "补班日正常响铃",
+                            subtitle = if (type == TaskType.WEEKLY) {
+                                "调休补班日即使落在周末、或不是所选星期，也一定响铃（优先于周末规则）"
+                            } else {
+                                "调休补班日即使落在周末也一定响铃（优先于周末规则）"
+                            },
+                            checked = ringOnMakeUpDays,
+                            onCheckedChange = { ringOnMakeUpDays = it },
+                        )
+                        Text(
+                            text = holidayDataHint(holidayYears),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
@@ -1102,4 +1171,43 @@ private fun SwitchRow(
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+/**
+ * 编辑页规则区内的紧凑开关行：不加额外横向内边距，与上方的星期 / 日期控件左对齐。
+ */
+@Composable
+private fun CompactSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** 节假日数据覆盖提示：没有数据时明确说明会按普通日期响铃，避免用户以为开关没生效 */
+private fun holidayDataHint(years: List<Int>): String = if (years.isEmpty()) {
+    "尚未获取节假日数据，联网并打开应用后自动同步；未同步时所有日期都按正常日期响铃"
+} else {
+    "节假日数据：${years.joinToString("、")} 年" +
+        "（设置 → 关于 → 更新法定假日 可手动更新）"
 }

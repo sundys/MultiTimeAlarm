@@ -33,6 +33,9 @@ class TimeUtilsTest {
         intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
         intervalStartEpochDay: Long? = null,
         dateEpochDay: Long? = null,
+        skipHolidays: Boolean = false,
+        skipWeekends: Boolean = false,
+        ringOnMakeUpDays: Boolean = false,
         enabled: Boolean = true,
         createdAt: Long = at(2026, 8, 29, 8, 0),
     ) = AlarmTaskEntity(
@@ -42,7 +45,19 @@ class TimeUtilsTest {
         intervalMinutes = intervalMinutes, intervalValue = intervalValue, intervalUnit = intervalUnit,
         intervalStartEpochDay = intervalStartEpochDay,
         dateEpochDay = dateEpochDay,
+        skipHolidays = skipHolidays,
+        skipWeekends = skipWeekends,
+        ringOnMakeUpDays = ringOnMakeUpDays,
         enabled = enabled, createdAt = createdAt,
+    )
+
+    /** 手工构造一份节假日视图：放假日期 + 补班日期 */
+    private fun holidayCalendar(
+        holidays: List<LocalDate> = emptyList(),
+        makeUps: List<LocalDate> = emptyList(),
+    ) = com.example.multitimealarm.data.HolidayCalendar(
+        holidays = holidays.map { it.toEpochDay() }.toSet(),
+        makeUpWorkdays = makeUps.map { it.toEpochDay() }.toSet(),
     )
 
     private fun time(hour: Int, minute: Int, enabled: Boolean = true) =
@@ -435,27 +450,26 @@ class TimeUtilsTest {
         )
     }
 
-    // 一.8 轮班：每 N 天为一轮，在每轮最后一天提醒（开始日本身不提醒）
+    // 一.8 轮班：从开始日期起每隔 N 天提醒一次（开始日期本身不提醒）
     @Test
-    fun `shift rings on the last day of each cycle`() {
+    fun `shift rings every n days after the start date`() {
         val t = task(
             TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT,
             intervalStartEpochDay = LocalDate.of(2026, 12, 1).toEpochDay(),
             createdAt = at(2026, 11, 1, 8, 0),
         )
-        // 12/1 开始、3 天一轮：12/1-12/3 是第 1 轮，12/3 提醒
+        // 12/1 开始、每隔 3 天：12/4、12/7、12/10 …
         assertEquals(
-            at(2026, 12, 3, 8, 0),
+            at(2026, 12, 4, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 1, 8, 0)),
         )
-        // 12/4-12/6 是第 2 轮，12/6 提醒
         assertEquals(
-            at(2026, 12, 6, 8, 0),
-            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 3, 9, 0)),
+            at(2026, 12, 7, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 4, 9, 0)),
         )
-        // 12/6 当天的时间已过 → 顺延到 12/9
+        // 距离下一次还有一天时，仍然指向同一个提醒日，不会提前
         assertEquals(
-            at(2026, 12, 9, 8, 0),
+            at(2026, 12, 7, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 6, 9, 0)),
         )
     }
@@ -466,40 +480,41 @@ class TimeUtilsTest {
             TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT,
             intervalStartEpochDay = LocalDate.of(2026, 1, 30).toEpochDay(),
         )
-        // 1/30 起 3 天一轮：1/30-2/1 是第 1 轮 → 2/1（1 月只有 31 天）
+        // 1/30 起每隔 3 天 → 2/2（1 月只有 31 天）
         assertEquals(
-            at(2026, 2, 1, 8, 0),
+            at(2026, 2, 2, 8, 0),
             TimeUtils.nextTriggerAt(crossMonth, time(8, 0), now = at(2026, 1, 30, 8, 0)),
         )
         val leap = task(
             TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.SHIFT,
             intervalStartEpochDay = LocalDate.of(2028, 2, 27).toEpochDay(),
         )
-        // 闰年 2/27 起 3 天一轮 → 2/29
+        // 闰年 2/27 起每隔 3 天 → 3/1（2/29 存在）
         assertEquals(
-            at(2028, 2, 29, 8, 0),
+            at(2028, 3, 1, 8, 0),
             TimeUtils.nextTriggerAt(leap, time(8, 0), now = at(2028, 2, 27, 8, 0)),
         )
-        // 2/29 当天的时间已过 → 下一轮 3/3
+        // 3/1 当天的时间已过 → 下一次 3/4
         assertEquals(
-            at(2028, 3, 3, 8, 0),
-            TimeUtils.nextTriggerAt(leap, time(8, 0), now = at(2028, 2, 29, 9, 0)),
+            at(2028, 3, 4, 8, 0),
+            TimeUtils.nextTriggerAt(leap, time(8, 0), now = at(2028, 3, 1, 9, 0)),
         )
     }
 
     @Test
-    fun `shift of one day rings every day from the start date`() {
+    fun `shift of one day rings every day from the day after the start date`() {
         val t = task(
             TaskType.INTERVAL, intervalValue = 1, intervalUnit = IntervalUnit.SHIFT,
             intervalStartEpochDay = LocalDate.of(2026, 12, 1).toEpochDay(),
         )
+        // 开始日当天不提醒，第一次是隔 1 天后的 12/2
         assertEquals(
-            at(2026, 12, 1, 8, 0),
+            at(2026, 12, 2, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 11, 30, 9, 0)),
         )
         assertEquals(
-            at(2026, 12, 2, 8, 0),
-            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 1, 9, 0)),
+            at(2026, 12, 3, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 2, 9, 0)),
         )
     }
 
@@ -609,27 +624,32 @@ class TimeUtilsTest {
     }
 
     @Test
-    fun `shift every six days starting today rings on the sixth day`() {
-        // 用户报的场景：12/3 开始、每 6 天一轮 → 12/8（第 6 天）、12/14、12/20
+    fun `shift every six days starting today rings six days later`() {
+        // 用户报的场景：12/3 开始、每隔 6 天 → 12/9、12/15、12/21
         val start = LocalDate.of(2026, 12, 3)
         val t = task(
             TaskType.INTERVAL, intervalValue = 6, intervalUnit = IntervalUnit.SHIFT,
             intervalStartEpochDay = start.toEpochDay(),
         )
         assertEquals(
-            "首轮应落在第 6 天",
-            at(2026, 12, 8, 8, 0),
+            "首次提醒应在开始日期 6 天之后",
+            at(2026, 12, 9, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 3, 9, 0)),
         )
-        // 轮次中途（第 5 天）查询，仍然指向同一个提醒日，不会提前到 12/7
+        // 间隔中途（12/5）查询，仍然指向 12/9，不会提前到 12/8
         assertEquals(
-            at(2026, 12, 8, 8, 0),
-            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 7, 9, 0)),
+            at(2026, 12, 9, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 5, 9, 0)),
         )
-        // 第 6 天响过之后顺延到下一轮
+        // 12/9 响过之后，下一次是再隔 6 天的 12/15
         assertEquals(
-            at(2026, 12, 14, 8, 0),
-            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 8, 9, 0)),
+            at(2026, 12, 15, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 9, 9, 0)),
+        )
+        // 依此类推 12/21
+        assertEquals(
+            at(2026, 12, 21, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 15, 9, 0)),
         )
     }
 
@@ -642,7 +662,105 @@ class TimeUtilsTest {
             createdAt = at(2026, 12, 2, 23, 50),
         )
         val next = TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 3, 9, 0))
-        assertEquals(at(2026, 12, 7, 8, 0), next)
+        assertEquals(at(2026, 12, 8, 8, 0), next)
+    }
+
+    // 二.4 排除规则：法定假日 / 周末 / 补班（仅每天与按星期生效）
+    @Test
+    fun `daily skips weekend when weekend skip is on`() {
+        // 2026-08-28 周五 18:00，下一次 8:00 落在周六 → 跳过周末后为周一 8/31
+        val t = task(TaskType.DAILY, skipWeekends = true)
+        assertEquals(
+            at(2026, 8, 31, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 28, 18, 0)),
+        )
+    }
+
+    @Test
+    fun `daily skips public holidays and weekends together`() {
+        val cal = holidayCalendar(
+            holidays = listOf(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 2)),
+        )
+        val t = task(TaskType.DAILY, skipHolidays = true, skipWeekends = true)
+        // 9/30 周三 18:00 → 10/1、10/2 放假，10/3、10/4 周末 → 10/5 周一
+        assertEquals(
+            at(2026, 10, 5, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 9, 30, 18, 0), calendar = cal),
+        )
+    }
+
+    @Test
+    fun `make up workday overrides weekend skip`() {
+        val cal = holidayCalendar(makeUps = listOf(LocalDate.of(2026, 10, 10)))
+        val t = task(TaskType.DAILY, skipWeekends = true, ringOnMakeUpDays = true)
+        // 10/9 周五 18:00 → 10/10 周六补班，必须继续响
+        assertEquals(
+            at(2026, 10, 10, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 10, 9, 18, 0), calendar = cal),
+        )
+    }
+
+    @Test
+    fun `make up workday is skipped as weekend when the option is off`() {
+        val cal = holidayCalendar(makeUps = listOf(LocalDate.of(2026, 10, 10)))
+        val t = task(TaskType.DAILY, skipWeekends = true)
+        // 未开启补班规则：10/10 只按普通周六处理 → 下一次 10/12 周一
+        assertEquals(
+            at(2026, 10, 12, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 10, 9, 18, 0), calendar = cal),
+        )
+    }
+
+    @Test
+    fun `weekly skips public holiday even when the weekday is selected`() {
+        val cal = holidayCalendar(holidays = listOf(LocalDate.of(2026, 10, 1)))
+        val t = task(
+            TaskType.WEEKLY,
+            weekdaysMask = AlarmTaskEntity.MASK_EVERY_DAY,
+            skipHolidays = true,
+        )
+        // 9/30 周三 18:00 → 10/1 放假 → 10/2 周五
+        assertEquals(
+            at(2026, 10, 2, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 9, 30, 18, 0), calendar = cal),
+        )
+    }
+
+    @Test
+    fun `weekly make up day rings even if the weekday is not selected`() {
+        val cal = holidayCalendar(makeUps = listOf(LocalDate.of(2026, 10, 10)))
+        val t = task(
+            TaskType.WEEKLY,
+            weekdaysMask = AlarmTaskEntity.MASK_WEEKDAYS,
+            skipWeekends = true,
+            ringOnMakeUpDays = true,
+        )
+        // 只选工作日、且开启周末不响；10/10 周六补班仍要响（补班优先）
+        assertEquals(
+            at(2026, 10, 10, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 10, 9, 18, 0), calendar = cal),
+        )
+    }
+
+    @Test
+    fun `empty holiday data never blocks the alarm`() {
+        // 尚未同步数据（离线首次使用）：任何日期都按普通日期处理
+        val t = task(TaskType.DAILY, skipHolidays = true, skipWeekends = true)
+        assertEquals(
+            at(2026, 10, 1, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 9, 30, 18, 0)),
+        )
+    }
+
+    @Test
+    fun `exclusion rules do not affect monthly intervals`() {
+        // 每月类型不套用排除规则：即使 10/1 是假日、开启了跳过，也照常按每月 1 号提醒
+        val cal = holidayCalendar(holidays = listOf(LocalDate.of(2026, 10, 1)))
+        val t = task(TaskType.MONTHLY, monthDays = "1", skipHolidays = true, skipWeekends = true)
+        assertEquals(
+            at(2026, 10, 1, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 9, 30, 18, 0), calendar = cal),
+        )
     }
 
     @Test

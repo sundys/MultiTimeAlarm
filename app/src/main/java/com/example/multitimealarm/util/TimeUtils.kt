@@ -2,8 +2,10 @@ package com.example.multitimealarm.util
 
 import com.example.multitimealarm.data.AlarmTaskEntity
 import com.example.multitimealarm.data.AlarmTimeEntity
+import com.example.multitimealarm.data.HolidayCalendar
 import com.example.multitimealarm.data.IntervalUnit
 import com.example.multitimealarm.data.TaskType
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -29,6 +31,14 @@ object TimeUtils {
 
     /** 轮班周期上限（天）：与备份里的间隔上限保持一致，防止异常值把日期推到溢出 */
     private const val SHIFT_MAX_STEP = 100_000
+
+    /**
+     * 排除规则（法定假日 / 周末）最多向后看多少天。
+     *
+     * 正常配置下最长的连续排除区间是春节 + 前后周末，不会超过 20 天；
+     * 取一年是给数据异常（例如整年都被标成假日）留足余量，超出后回退到不套用排除规则的最近一次。
+     */
+    private const val EXCLUSION_LOOKAHEAD_DAYS = 370
 
     /**
      * 触发宽限窗口：计划时刻已经过去但不超过这个范围的，视为"正在触发"。
@@ -90,24 +100,28 @@ object TimeUtils {
     /**
      * 计算一个时间点的下一次触发时刻（毫秒）。已过期或不可触发时返回 null。
      *
-     * - DAILY：今天 hour:minute，若已过则为明天
-     * - WEEKLY：下一个选中的星期几的 hour:minute（最多向后看 7 天）
+     * - DAILY：今天 hour:minute，若已过则为明天；开启排除规则时跳过法定假日 / 周末
+     * - WEEKLY：下一个选中的星期几的 hour:minute（开启排除规则时会继续向后找）；补班日优先
      * - MONTHLY：未来某个月的 monthDay 日的 hour:minute（该月无此日期则跳过，最多看 4 年）
      * - INTERVAL：以 hour:minute 为起始锚点，之后每 intervalMinutes 一次（持续循环，含跨天）
      * - ONCE：任务指定日期的 hour:minute，若已过则返回 null（不再触发）
+     *
+     * [calendar] 是本地节假日数据；为空时（尚未同步）所有日期都按普通日期处理，
+     * 不会因为网络异常导致闹钟静默不响。
      */
     fun nextTriggerAt(
         task: AlarmTaskEntity,
         time: AlarmTimeEntity,
         now: Long = System.currentTimeMillis(),
+        calendar: HolidayCalendar = HolidayCalendar.EMPTY,
     ): Long? {
         if (!task.enabled || !time.enabled) return null
         // 备份/旧数据里可能有越界的日期或间隔值，任何计算异常都按"无下一次触发"处理，
         // 避免一个坏任务把整个列表 Flow 抛崩
         return runCatching {
             when (task.type) {
-                TaskType.DAILY -> nextDaily(now, time)
-                TaskType.WEEKLY -> nextWeekly(now, task.weekdaysMask, time)
+                TaskType.DAILY -> nextDaily(now, task, time, calendar)
+                TaskType.WEEKLY -> nextWeekly(now, task, time, calendar)
                 TaskType.MONTHLY -> nextMonthly(now, task, time)
                 TaskType.INTERVAL -> nextInterval(now, task, time)
                 TaskType.ONCE -> nextOnce(now, task.dateEpochDay, time)
@@ -124,14 +138,41 @@ object TimeUtils {
             set(Calendar.MILLISECOND, 0)
         }
 
-    private fun nextDaily(now: Long, time: AlarmTimeEntity): Long {
+    private fun nextDaily(
+        now: Long,
+        task: AlarmTaskEntity,
+        time: AlarmTimeEntity,
+        calendar: HolidayCalendar,
+    ): Long? {
+        // 每天都会命中，循环最多跑两轮就能返回；开启排除规则时会继续向后找第一个可响的日期
+        return nextMatchingDay(now, task, time, calendar, EXCLUSION_LOOKAHEAD_DAYS) { true }
+            // 数据异常（例如整年被标记为假日）时不静默停摆，回退到最近的普通日期
+            ?: plainDaily(now, time)
+    }
+
+    private fun plainDaily(now: Long, time: AlarmTimeEntity): Long {
         val cal = calendarAt(now, time)
         if (cal.timeInMillis <= now) cal.add(Calendar.DAY_OF_YEAR, 1)
         return cal.timeInMillis
     }
 
-    private fun nextWeekly(now: Long, weekdaysMask: Int, time: AlarmTimeEntity): Long? {
-        if (weekdaysMask == 0) return null
+    private fun nextWeekly(
+        now: Long,
+        task: AlarmTaskEntity,
+        time: AlarmTimeEntity,
+        calendar: HolidayCalendar,
+    ): Long? {
+        val mask = task.weekdaysMask
+        if (mask == 0) return null
+        // 补班日即使不是所选星期也要响（「补班日正常响铃」的语义），
+        // 因此候选日 = 选中的星期几 ∪ 补班日，再交给排除规则过滤
+        return nextMatchingDay(now, task, time, calendar, EXCLUSION_LOOKAHEAD_DAYS) { date ->
+            mask and (1 shl (date.dayOfWeek.value - 1)) != 0 ||
+                (task.ringOnMakeUpDays && calendar.isMakeUpWorkday(date))
+        } ?: plainWeekly(now, mask, time)
+    }
+
+    private fun plainWeekly(now: Long, weekdaysMask: Int, time: AlarmTimeEntity): Long? {
         val cal = calendarAt(now, time)
         repeat(8) { // 从今天起最多看 7 天，共 8 个候选日
             val dayBit = weekdayBit(cal.get(Calendar.DAY_OF_WEEK))
@@ -141,6 +182,47 @@ object TimeUtils {
             cal.add(Calendar.DAY_OF_YEAR, 1)
         }
         return null
+    }
+
+    /**
+     * 从今天起逐日向后找第一个既满足 [matches] 又没被排除规则跳过的触发时刻。
+     *
+     * 用 LocalDate 推进日期、用当前时区还原时刻，跨月 / 闰年都由日历处理，
+     * 也不会因为夏令时（23/25 小时的一天）把整点算错。
+     */
+    private fun nextMatchingDay(
+        now: Long,
+        task: AlarmTaskEntity,
+        time: AlarmTimeEntity,
+        calendar: HolidayCalendar,
+        maxDays: Int,
+        matches: (LocalDate) -> Boolean,
+    ): Long? {
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        for (offset in 0..maxDays) {
+            val date = today.plusDays(offset.toLong())
+            val trigger = date.atTime(time.hour, time.minute, time.second)
+                .atZone(zone).toInstant().toEpochMilli()
+            if (trigger > now && matches(date) && dayAllowed(task, date, calendar)) {
+                return trigger
+            }
+        }
+        return null
+    }
+
+    /**
+     * 该日期是否允许响铃（仅对 DAILY / WEEKLY 生效，其他类型忽略这些开关）。
+     *
+     * 优先级：补班日 > 法定假日 > 周末。补班日通常落在周末，开启「补班日正常响铃」时
+     * 必须压过周末规则；法定假日与补班日在同一份数据里互斥，不会冲突。
+     */
+    fun dayAllowed(task: AlarmTaskEntity, date: LocalDate, calendar: HolidayCalendar): Boolean {
+        if (task.ringOnMakeUpDays && calendar.isMakeUpWorkday(date)) return true
+        if (task.skipHolidays && calendar.isHoliday(date)) return false
+        val weekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+        if (task.skipWeekends && weekend) return false
+        return true
     }
 
     /** java.util.Calendar 的星期常量映射到掩码位：周一=bit0 … 周日=bit6 */
@@ -246,11 +328,9 @@ object TimeUtils {
     }
 
     /**
-     * 轮班：从锚点（开始日期）起把连续 [value] 天算作一轮，在**每轮最后一天**提醒。
+     * 轮班：从锚点（开始日期）起，每隔 [value] 天提醒一次，开始日期本身不提醒。
      *
-     * 例如每 3 天一轮、开始日期 12/1：12/1-12/3 是第 1 轮（12/3 提醒），
-     * 12/4-12/6 是第 2 轮（12/6 提醒）……即提醒日 = 开始日期 + k × value - 1 天。
-     *
+     * 例如 12/3 开始、每隔 6 天：12/9、12/15、12/21 … 提醒（提醒日 = 开始日期 + k × value，k ≥ 1）。
      * 全部用 epochDay 做整数天运算，每月实际天数、跨月、闰年（2/29）都由日历自身处理，
      * 不受夏令时影响（不会因为 23/25 小时的一天而错位）。
      */
@@ -264,11 +344,12 @@ object TimeUtils {
         val step = value.coerceIn(1L, SHIFT_MAX_STEP.toLong())
         val nowDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val elapsed = ChronoUnit.DAYS.between(anchorDate, nowDate)
-        // 第 k 轮的最后一天 = 开始日期 + k*step - 1 天；取第一个不早于今天的轮次
-        var k = if (elapsed < step) 1L else (elapsed + 1 + step - 1) / step
-        // 今天正好是提醒日但时间已过时，顺延到下一轮；最多校正 2 次足够
-        repeat(3) {
-            val ringDate = anchorDate.plusDays(k * step - 1)
+        // 直接估算第几轮：第 k 个提醒日 = 开始日期 + k*step；k 至少为 1（开始日当天不提醒）
+        var k = if (elapsed <= 0L) 1L else elapsed / step
+        if (k < 1L) k = 1L
+        // 今天正好是提醒日但时间已过时，顺延到下一轮；最多校正 3 次足够
+        repeat(4) {
+            val ringDate = anchorDate.plusDays(k * step)
             val trigger = ringDate.atTime(time.hour, time.minute, time.second)
                 .atZone(zone).toInstant().toEpochMilli()
             if (trigger > now) return trigger

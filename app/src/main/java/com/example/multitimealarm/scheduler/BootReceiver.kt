@@ -63,6 +63,16 @@ class BootReceiver : BroadcastReceiver() {
                     com.example.multitimealarm.notify.AlarmNotifier
                         .refreshNextAlarmNotification(context.applicationContext)
                 }.onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
+                // 开机 / 应用更新同样会清掉本包注册的全部闹钟，年度节假日更新任务要重新登记
+                runCatching {
+                    com.example.multitimealarm.data.HolidayUpdater
+                        .scheduleAnnual(context.applicationContext)
+                }.onFailure { Log.w(TAG, "重排年度节假日更新失败", it) }
+                // 11/25 之后如次年数据仍缺失，恢复每日重试（重启会清掉之前的注册）
+                runCatching {
+                    com.example.multitimealarm.data.HolidayUpdater
+                        .syncRetryState(context.applicationContext)
+                }.onFailure { Log.w(TAG, "恢复节假日重试失败", it) }
             } finally {
                 pendingResult.finish()
             }

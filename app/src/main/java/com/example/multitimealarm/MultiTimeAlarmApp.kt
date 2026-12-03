@@ -49,5 +49,12 @@ class MultiTimeAlarmApp : Application() {
                 Log.w("MultiTimeAlarmApp", "刷新下个闹钟通知失败", it)
             }
         }
+        // 法定节假日数据补全：单独协程，网络慢不耽误上面的闹钟重排。
+        // 首次打开应用时把当年（11/25 后含次年）的放假与补班数据同步到本地 Room。
+        applicationScope.launch {
+            runCatching {
+                com.example.multitimealarm.data.HolidayUpdater.ensureFresh(this@MultiTimeAlarmApp)
+            }.onFailure { Log.w("MultiTimeAlarmApp", "节假日数据同步失败", it) }
+        }
     }
 }

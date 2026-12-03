@@ -100,11 +100,17 @@ object AlarmNotifier {
         }
         // 任何数据库/计算异常都不应影响闹钟本身，最坏情况只是这条通知不更新
         val next = runCatching {
-            com.example.multitimealarm.data.AppDatabase.getInstance(appContext).alarmDao()
+            val db = com.example.multitimealarm.data.AppDatabase.getInstance(appContext)
+            // 「下个闹钟」必须与调度用同一份节假日视图，否则通知显示的时间可能被排除规则跳过
+            val calendar = com.example.multitimealarm.data.HolidayCalendar.from(
+                db.holidayDao().getAll()
+            )
+            db.alarmDao()
                 .getEnabledTasks()
                 .flatMap { entry ->
                     entry.times.mapNotNull { time ->
-                        com.example.multitimealarm.util.TimeUtils.nextTriggerAt(entry.task, time)
+                        com.example.multitimealarm.util.TimeUtils
+                            .nextTriggerAt(entry.task, time, calendar = calendar)
                     }
                 }
                 .minOrNull()
