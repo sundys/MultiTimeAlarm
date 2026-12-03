@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import android.view.ViewTreeObserver
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -315,48 +317,74 @@ fun SettingsScreen(
     var fullScreenAllowed by remember { mutableStateOf(true) }
     // Android 12 起精确闹钟许可可能被用户关闭（更新应用时系统也会重新校验），需要展示给用户
     var exactAlarmAllowed by remember { mutableStateOf(true) }
+    // 悬浮窗（后台弹窗）权限：做成状态才能随授权结果刷新，直接内联读会一直是旧值
+    var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+
+    /**
+     * 重新读取全部授权 / 开关状态，让界面与系统保持一致。
+     *
+     * 触发时机有两处（见下方）：Activity 的 ON_RESUME，以及窗口重新获得焦点。
+     * 后者不能省：部分 ROM 把权限页做成浮层或分屏，返回时 Activity 不经历 pause→resume，
+     * 只有焦点变化，单靠 ON_RESUME 会一直显示「未允许」，必须退出设置页再进来才刷新。
+     */
+    fun refreshPermissionStates() {
+        batteryIgnoring = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+        notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        overlayAllowed = Settings.canDrawOverlays(context)
+        ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
+        nextAlarmNotify =
+            com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
+        hideFromRecents = com.example.multitimealarm.util.RecentsStore.isHidden(context)
+        if (Build.VERSION.SDK_INT >= 31) {
+            exactAlarmAllowed = alarmManager.canScheduleExactAlarms()
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            fullScreenAllowed = context.getSystemService(NotificationManager::class.java)
+                .canUseFullScreenIntent()
+        }
+        // 刚从系统设置授权/关闭通知渠道回来：按最新授权状态重发一次常驻通知
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                com.example.multitimealarm.notify.AlarmNotifier
+                    .refreshNextAlarmNotification(context)
+            }
+        }
+        // 从"安装未知应用"授权页返回：已授权则自动继续之前挂起的安装
+        pendingInstallFile?.let { file ->
+            if (com.example.multitimealarm.util.UpdateDownloader.canInstallApk(context)) {
+                pendingInstallFile = null
+                installHint = "正在调起安装程序…"
+                com.example.multitimealarm.util.UpdateDownloader.installApk(context, file)
+            }
+        }
+        // 重新扫描安装包目录：
+        // - 安装已完成 → 目录中的包版本不再高于当前版本，会被清掉并提示"已安装"
+        // - 安装被取消 → 保留唯一一份，界面据此显示「重新安装」，不必重新下载
+        refreshPendingApk()
+    }
 
     // 每次回到此页面时刷新授权状态（含从系统设置返回）
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                batteryIgnoring = powerManager.isIgnoringBatteryOptimizations(context.packageName)
-                notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
-                ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
-                nextAlarmNotify =
-                    com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
-                hideFromRecents = com.example.multitimealarm.util.RecentsStore.isHidden(context)
-                // 刚从系统设置授权/关闭通知渠道回来：按最新授权状态重发一次常驻通知
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        com.example.multitimealarm.notify.AlarmNotifier
-                            .refreshNextAlarmNotification(context)
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= 31) {
-                    exactAlarmAllowed = alarmManager.canScheduleExactAlarms()
-                }
-                if (Build.VERSION.SDK_INT >= 34) {
-                    fullScreenAllowed = context.getSystemService(NotificationManager::class.java)
-                        .canUseFullScreenIntent()
-                }
-                // 从"安装未知应用"授权页返回：已授权则自动继续之前挂起的安装
-                pendingInstallFile?.let { file ->
-                    if (com.example.multitimealarm.util.UpdateDownloader.canInstallApk(context)) {
-                        pendingInstallFile = null
-                        installHint = "正在调起安装程序…"
-                        com.example.multitimealarm.util.UpdateDownloader.installApk(context, file)
-                    }
-                }
-                // 重新扫描安装包目录：
-                // - 安装已完成 → 目录中的包版本不再高于当前版本，会被清掉并提示"已安装"
-                // - 安装被取消 → 保留唯一一份，界面据此显示「重新安装」，不必重新下载
-                refreshPendingApk()
+            // ON_START 也刷新一次：部分 ROM 的权限页在返回时先 START 再 RESUME，
+            // 两次都读一遍没有副作用，反而能更早把状态纠正过来
+            if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
+                refreshPermissionStates()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 浮层 / 分屏式的权限页不会让宿主 Activity 重新 resume，这里再挂一个窗口焦点监听兜底
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) refreshPermissionStates()
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+        onDispose { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
     }
 
     Scaffold(
@@ -542,11 +570,11 @@ fun SettingsScreen(
                     iconTint = SettingTint.Indigo,
                     title = "后台弹窗权限",
                     subtitle = "国产系统在后台弹出响铃页需要此权限",
-                    value = if (Settings.canDrawOverlays(context)) "已允许" else "未允许",
-                    valueColor = if (Settings.canDrawOverlays(context)) SettingTint.Green
+                    value = if (overlayAllowed) "已允许" else "未允许",
+                    valueColor = if (overlayAllowed) SettingTint.Green
                     else MaterialTheme.colorScheme.error,
                     onClick = {
-                        if (!Settings.canDrawOverlays(context)) {
+                        if (!overlayAllowed) {
                             runCatching {
                                 context.startActivity(
                                     Intent(
