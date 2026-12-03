@@ -164,8 +164,11 @@ fun AlarmEditScreen(
                         .ifEmpty { "1" }
                 }
                 intervalUnit = loaded.task.intervalUnit
+                // 与调度保持一致：没有存开始日期的旧任务按「创建日」计算锚点，
+                // 这里也必须显示创建日，否则用户看到的是今天、实际却按创建日（可能早一天）触发，
+                // 表现就是"设每 6 天，却在第 5 天响"
                 intervalStartEpochDay = loaded.task.intervalStartEpochDay
-                    ?: LocalDate.now().toEpochDay()
+                    ?: TimeUtils.localDateOf(loaded.task.createdAt).toEpochDay()
                 intervalValueText = when {
                     loaded.task.intervalValue > 0 -> loaded.task.intervalValue.toString()
                     loaded.task.intervalMinutes > 0 -> loaded.task.intervalMinutes.toString()

@@ -6,6 +6,7 @@ import com.example.multitimealarm.data.IntervalUnit
 import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.util.TimeUtils
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -605,5 +606,73 @@ class TimeUtilsTest {
         assertTrue(date.isAfter(LocalDate.of(2026, 12, 1)))
         // 仍落在 2020-01-01 起每 7 天的相位上
         assertEquals(0L, java.time.temporal.ChronoUnit.DAYS.between(start, date) % 7)
+    }
+
+    @Test
+    fun `shift every six days starting today rings on the sixth day`() {
+        // 用户报的场景：12/3 开始、每 6 天一轮 → 12/8（第 6 天）、12/14、12/20
+        val start = LocalDate.of(2026, 12, 3)
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 6, intervalUnit = IntervalUnit.SHIFT,
+            intervalStartEpochDay = start.toEpochDay(),
+        )
+        assertEquals(
+            "首轮应落在第 6 天",
+            at(2026, 12, 8, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 3, 9, 0)),
+        )
+        // 轮次中途（第 5 天）查询，仍然指向同一个提醒日，不会提前到 12/7
+        assertEquals(
+            at(2026, 12, 8, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 7, 9, 0)),
+        )
+        // 第 6 天响过之后顺延到下一轮
+        assertEquals(
+            at(2026, 12, 14, 8, 0),
+            TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 8, 9, 0)),
+        )
+    }
+
+    @Test
+    fun `shift uses created date when start date is missing`() {
+        // 旧备份 / 旧数据没有开始日期时，锚点是创建日——编辑器也必须显示同一个日期
+        val t = task(
+            TaskType.INTERVAL, intervalValue = 6, intervalUnit = IntervalUnit.SHIFT,
+            intervalStartEpochDay = null,
+            createdAt = at(2026, 12, 2, 23, 50),
+        )
+        val next = TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 12, 3, 9, 0))
+        assertEquals(at(2026, 12, 7, 8, 0), next)
+    }
+
+    @Test
+    fun `trigger grace accepts the planned moment and slightly late delivery`() {
+        val now = at(2026, 12, 2, 8, 0)
+        // 正好到点
+        assertTrue(TimeUtils.isWithinTriggerGrace(now, now))
+        // 广播分发 / 查库耗时导致晚了几十秒
+        assertTrue(TimeUtils.isWithinTriggerGrace(now - 30_000, now))
+        // 窗口边界本身也算（避免边界抖动）
+        assertTrue(TimeUtils.isWithinTriggerGrace(now - TimeUtils.TRIGGER_GRACE_MS, now))
+    }
+
+    @Test
+    fun `trigger grace rejects future moments and expired ones`() {
+        val now = at(2026, 12, 2, 8, 0)
+        // 还没到点，不能提前响
+        assertFalse(TimeUtils.isWithinTriggerGrace(now + 1, now))
+        // 超出窗口：这是漏掉的触发，不是正在触发的
+        assertFalse(TimeUtils.isWithinTriggerGrace(now - TimeUtils.TRIGGER_GRACE_MS - 1, now))
+        assertFalse(TimeUtils.isWithinTriggerGrace(null, now))
+    }
+
+    @Test
+    fun `once trigger inside grace window is treated as firing now`() {
+        val t = task(TaskType.ONCE, dateEpochDay = LocalDate.of(2026, 12, 2).toEpochDay())
+        val planned = TimeUtils.onceTriggerAt(t, time(8, 0)) ?: error("应当能算出一次性触发时刻")
+        // 闹钟到点冷启动：重排已经把它算成"过期"，但接收器应仍在窗口内照常响铃
+        assertTrue(TimeUtils.isWithinTriggerGrace(planned, planned + 5_000))
+        // 隔天再打开 App 时就不能再补响
+        assertFalse(TimeUtils.isWithinTriggerGrace(planned, planned + TimeUtils.TRIGGER_GRACE_MS + 1))
     }
 }

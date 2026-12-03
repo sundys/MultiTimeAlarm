@@ -24,6 +24,14 @@ class MultiTimeAlarmApp : Application() {
                 com.example.multitimealarm.util.UpdateDownloader.cleanupInstalledApks(this@MultiTimeAlarmApp)
             }.onFailure { Log.w("MultiTimeAlarmApp", "清理安装包失败", it) }
             runCatching {
+                // 漏响检测必须排在重排之前：重排会先取消再重新登记计划，
+                // 跑晚了就把这次要判定的计划覆盖掉了
+                com.example.multitimealarm.scheduler.MissedAlarmChecker
+                    .checkAndRecord(this@MultiTimeAlarmApp)
+            }.onFailure {
+                Log.e("MultiTimeAlarmApp", "漏响检测失败", it)
+            }
+            runCatching {
                 AlarmScheduler.rescheduleAll(this@MultiTimeAlarmApp)
             }.onFailure {
                 Log.e("MultiTimeAlarmApp", "启动重调度失败", it)

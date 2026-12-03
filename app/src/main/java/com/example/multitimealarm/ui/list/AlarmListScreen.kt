@@ -47,7 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.multitimealarm.data.TaskWithTimes
+import com.example.multitimealarm.notify.AlarmHealthIssue
 import com.example.multitimealarm.ui.TaskListItem
+import com.example.multitimealarm.ui.components.AlarmHealthCard
 
 /** 闹钟 Tab：展示所有循环闹钟任务 */
 @Composable
@@ -58,6 +60,8 @@ fun AlarmListPage(
     onDeleteTask: (Long) -> Unit,
     onEditTask: (Long) -> Unit,
     onCreate: () -> Unit,
+    healthIssues: List<AlarmHealthIssue> = emptyList(),
+    onOpenSettings: () -> Unit = {},
 ) {
     TaskListContent(
         tasks = tasks,
@@ -69,6 +73,8 @@ fun AlarmListPage(
         onToggleTask = onToggleTask,
         onDeleteTask = onDeleteTask,
         onEditTask = onEditTask,
+        healthIssues = healthIssues,
+        onOpenSettings = onOpenSettings,
     )
 }
 
@@ -84,6 +90,8 @@ private fun TaskListContent(
     onToggleTask: (Long, Boolean) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onEditTask: (Long) -> Unit,
+    healthIssues: List<AlarmHealthIssue> = emptyList(),
+    onOpenSettings: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(listState.isScrollInProgress) {
@@ -94,43 +102,55 @@ private fun TaskListContent(
     // 已停止分组默认折叠
     var disabledExpanded by rememberSaveable { mutableStateOf(false) }
 
-    if (tasks.isEmpty()) {
-        EmptyHint(emptyIcon, emptyHint, emptyAction, onCreate)
-    } else {
-        val enabled = tasks.filter { it.data.task.enabled }
-        val disabled = tasks.filterNot { it.data.task.enabled }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(enabled, key = { "t${it.data.task.id}" }) { item ->
-                TaskCard(
-                    item = item,
-                    modifier = Modifier.animateItem(),
-                    onToggleTask = onToggleTask,
-                    onEdit = { onEditTask(item.data.task.id) },
-                    onLongPress = { deleteTarget = item },
-                )
-            }
-            if (disabled.isNotEmpty()) {
-                item(key = "disabled_header") {
-                    DisabledGroupHeader(
-                        count = disabled.size,
-                        expanded = disabledExpanded,
-                        onClick = { disabledExpanded = !disabledExpanded },
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 有未完成的保障项时置顶提示；没有任务时也显示，避免用户建完闹钟才发现不响
+        if (healthIssues.isNotEmpty()) {
+            AlarmHealthCard(
+                issues = healthIssues,
+                onClick = onOpenSettings,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            )
+        }
+        if (tasks.isEmpty()) {
+            EmptyHint(emptyIcon, emptyHint, emptyAction, onCreate, Modifier.weight(1f))
+        } else {
+            val enabled = tasks.filter { it.data.task.enabled }
+            val disabled = tasks.filterNot { it.data.task.enabled }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(enabled, key = { "t${it.data.task.id}" }) { item ->
+                    TaskCard(
+                        item = item,
+                        modifier = Modifier.animateItem(),
+                        onToggleTask = onToggleTask,
+                        onEdit = { onEditTask(item.data.task.id) },
+                        onLongPress = { deleteTarget = item },
                     )
                 }
-                if (disabledExpanded) {
-                    items(disabled, key = { "t${it.data.task.id}" }) { item ->
-                        TaskCard(
-                            item = item,
-                            modifier = Modifier.animateItem(),
-                            onToggleTask = onToggleTask,
-                            onEdit = { onEditTask(item.data.task.id) },
-                            onLongPress = { deleteTarget = item },
+                if (disabled.isNotEmpty()) {
+                    item(key = "disabled_header") {
+                        DisabledGroupHeader(
+                            count = disabled.size,
+                            expanded = disabledExpanded,
+                            onClick = { disabledExpanded = !disabledExpanded },
                         )
+                    }
+                    if (disabledExpanded) {
+                        items(disabled, key = { "t${it.data.task.id}" }) { item ->
+                            TaskCard(
+                                item = item,
+                                modifier = Modifier.animateItem(),
+                                onToggleTask = onToggleTask,
+                                onEdit = { onEditTask(item.data.task.id) },
+                                onLongPress = { deleteTarget = item },
+                            )
+                        }
                     }
                 }
             }
@@ -188,10 +208,11 @@ private fun EmptyHint(
     text: String,
     actionLabel: String,
     onAction: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
+            .fillMaxWidth()
             .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

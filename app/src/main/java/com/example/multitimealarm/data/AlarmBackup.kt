@@ -142,22 +142,29 @@ object AlarmBackup {
             // 越界日期直接丢弃（当成未设置），否则 LocalDate.ofEpochDay 会在列表计算时抛异常
             val dateEpochDay = (if (o.has("dateEpochDay")) o.optLong("dateEpochDay") else null)
                 ?.takeIf { it in MIN_EPOCH_DAY..MAX_EPOCH_DAY }
-            // 间隔循环的开始日期同样是越界即丢弃（为空时调度会回退到创建日）
-            val intervalStartEpochDay =
-                (if (o.has("intervalStartEpochDay")) o.optLong("intervalStartEpochDay") else null)
-                    ?.takeIf { it in MIN_EPOCH_DAY..MAX_EPOCH_DAY }
             // createdAt 是间隔循环的锚点，越界值同样回退到当前时间
             val createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 .takeIf { it in MIN_TIMESTAMP..MAX_TIMESTAMP }
                 ?: System.currentTimeMillis()
+            val type = runCatching { TaskType.valueOf(o.getString("type")) }
+                .getOrDefault(TaskType.DAILY)
+            // 间隔循环的开始日期：越界按未设置处理；v3 及更早的备份没有这个字段，
+            // 调度会回退到创建日，这里也显式补成创建日，避免"界面显示今天、实际按创建日触发"
+            val intervalStartEpochDay =
+                (if (o.has("intervalStartEpochDay")) o.optLong("intervalStartEpochDay") else null)
+                    ?.takeIf { it in MIN_EPOCH_DAY..MAX_EPOCH_DAY }
+                    ?: if (type == TaskType.INTERVAL) {
+                        com.example.multitimealarm.util.TimeUtils.localDateOf(createdAt).toEpochDay()
+                    } else {
+                        null
+                    }
 
             entries.add(
                 Entry(
                     task = AlarmTaskEntity(
                         id = 0L,
                         name = o.optString("name", "定时提醒"),
-                        type = runCatching { TaskType.valueOf(o.getString("type")) }
-                            .getOrDefault(TaskType.DAILY),
+                        type = type,
                         weekdaysMask = o.optInt("weekdaysMask", 0) and 0x7F,
                         monthDay = o.optInt("monthDay", 0).coerceIn(0, 31),
                         monthDays = o.optString("monthDays", ""),

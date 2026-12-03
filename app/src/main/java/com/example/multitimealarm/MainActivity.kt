@@ -65,6 +65,12 @@ private const val NEW_TASK_ID = -1L
 
 class MainActivity : ComponentActivity() {
 
+    override fun onResume() {
+        super.onResume()
+        // 最近任务卡片的隐藏状态跟随设置；任务被系统重建后标记会丢失，每次回到前台重新应用
+        com.example.multitimealarm.util.RecentsStore.apply(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 内容延伸到系统栏下，系统栏底色由页面自身 surface 承担
@@ -158,12 +164,17 @@ private fun AlarmApp(
         }
     }
 
-    // 每次回到前台补发「下个闹钟」常驻通知：它可能被 ROM 清理或被用户划掉，重新发一次即可
+    // 每次回到前台补发「下个闹钟」常驻通知：它可能被 ROM 清理或被用户划掉，重新发一次即可；
+    // 同时刷新「响铃保障」自检结果（用户可能刚在系统设置里改了权限/渠道）
+    var healthIssues by remember { mutableStateOf<List<com.example.multitimealarm.notify.AlarmHealthIssue>>(emptyList()) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshNextAlarmNotification()
+                healthIssues = runCatching {
+                    com.example.multitimealarm.notify.AlarmHealth.issues(permContext)
+                }.getOrDefault(emptyList())
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -268,6 +279,8 @@ private fun AlarmApp(
                         onDeleteTask = viewModel::deleteTask,
                         onEditTask = { editingTaskId = it },
                         onCreate = { editingTaskId = NEW_TASK_ID },
+                        healthIssues = healthIssues,
+                        onOpenSettings = { showSettings = true },
                     )
                 } else {
                     TimerPage(

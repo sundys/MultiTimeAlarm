@@ -30,7 +30,7 @@ class Converters {
 
 @Database(
     entities = [AlarmTaskEntity::class, AlarmTimeEntity::class, AlarmHistoryEntity::class],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -153,6 +153,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v11 -> v12：响铃历史增加"漏响"标记（计划该响但没有响铃记录的补记） */
+        private val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `alarm_history` ADD COLUMN `missed` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         /** v9 -> v10：新增倒计时任务标记；旧"小憩"条目并入普通闹钟（小憩入口已移除） */
         private val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -179,6 +188,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
+                        MIGRATION_11_12,
                     )
                     .build()
                     .also { instance = it }

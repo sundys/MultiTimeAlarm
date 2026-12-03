@@ -23,3 +23,6 @@ AlarmManagerService.java
 
 # 本地数据库备份副本（可能含个人数据，不入库）
 db_backup/
+
+# 本地参考资料（不随仓库分发）
+clock.md

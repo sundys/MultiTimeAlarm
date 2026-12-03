@@ -4,16 +4,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.multitimealarm.data.AlarmDao
 import com.example.multitimealarm.data.AlarmHistoryEntity
+import com.example.multitimealarm.data.AlarmTaskEntity
 import com.example.multitimealarm.data.AppDatabase
 import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.notify.AlarmNotifier
+import com.example.multitimealarm.util.TimeUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-
-/** 响铃历史最多保留的条数 */
-private const val HISTORY_KEEP = 500
 
 /**
  * 闹钟触发入口。
@@ -55,14 +55,26 @@ class AlarmReceiver : BroadcastReceiver() {
             return
         }
 
-        // 开关已关闭则直接丢弃本次触发
+        // 开关已关闭时一般直接丢弃；但闹钟到点会把进程拉起来，冷启动的
+        // Application 全量重排（见 AlarmScheduler.rescheduleTask）与本接收器并发，
+        // 重排可能刚好把这次已到点的一次性时间点关掉。计划时刻仍在宽限窗口内时照常响铃。
         if (!task.enabled || !time.enabled) {
-            Log.i(TAG, "丢弃触发：任务 ${task.id} enabled=${task.enabled}，时间点 $timeId enabled=${time.enabled}")
-            return
+            val firingNow = task.type == TaskType.ONCE &&
+                TimeUtils.isWithinTriggerGrace(TimeUtils.onceTriggerAt(task, time))
+            if (!firingNow) {
+                Log.i(TAG, "丢弃触发：任务 ${task.id} enabled=${task.enabled}，时间点 $timeId enabled=${time.enabled}")
+                return
+            }
+            Log.i(TAG, "触发已到点但记录被并发关闭，继续响铃：时间点 $timeId")
         }
 
+        // 先推进状态、再响铃：响铃期间进程被 ROM 杀掉也不会丢掉下一次；
+        // 续订失败也不能影响本次响铃，所以单独兜住
+        runCatching { advance(context, dao, task, timeId) }
+            .onFailure { Log.e(TAG, "续订下一次失败（时间点 $timeId）", it) }
+
         // 真实触发：清零贪睡计数，响铃页据此显示剩余贪睡次数
-        dao.setSnoozeCount(timeId, 0)
+        runCatching { dao.setSnoozeCount(timeId, 0) }
         AlarmNotifier.notifyRing(context, task, time.copy(snoozeCount = 0))
 
         // 记录响铃历史（失败不影响响铃与后续重排），便于回看是否有漏掉的提醒
@@ -77,7 +89,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     second = time.second,
                 )
             )
-            dao.pruneHistory(HISTORY_KEEP)
+            dao.pruneHistory(AlarmHistoryEntity.KEEP_COUNT)
         }.onFailure { Log.w(TAG, "记录响铃历史失败", it) }
 
         // ColorOS/Android 14+ 可能拒绝全屏意图权限，通知被降级为普通通知。
@@ -93,21 +105,33 @@ class AlarmReceiver : BroadcastReceiver() {
             }
         }
 
+        // 响铃后续订或关闭会影响「下个闹钟」，同步刷新常驻通知
+        runCatching { AlarmNotifier.refreshNextAlarmNotification(context) }
+            .onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
+    }
+
+    /**
+     * 本次触发后的状态推进：
+     * - 一次性：关闭该时间点，全部关闭则关闭任务
+     * - DAILY / WEEKLY / MONTHLY / INTERVAL：重算下一次触发并续订
+     */
+    private suspend fun advance(
+        context: Context,
+        dao: AlarmDao,
+        task: AlarmTaskEntity,
+        timeId: Long,
+    ) {
         when (task.type) {
             TaskType.ONCE -> {
-                // 本次触发完成，禁用该时间点；全部时间点完成后自动关闭任务
                 dao.setTimeEnabled(timeId, false)
+                // 这次触发已完成，清掉计划表，避免冷启动时被当成"漏响"再记一条
+                com.example.multitimealarm.util.PendingAlarmStore.remove(context, timeId)
                 val remaining = dao.getTimesOfTask(task.id).count { it.enabled }
                 if (remaining == 0) {
                     dao.setTaskEnabled(task.id, false)
                 }
             }
-            // DAILY / WEEKLY / MONTHLY / INTERVAL：重算下一次触发并续订
             else -> AlarmScheduler.rescheduleTask(context, task.id)
         }
-
-        // 响铃后续订或关闭会影响「下个闹钟」，同步刷新常驻通知
-        runCatching { AlarmNotifier.refreshNextAlarmNotification(context) }
-            .onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
     }
 }

@@ -164,9 +164,29 @@ class AlarmBackupTest {
         assertEquals(7L to IntervalUnit.MINUTE, decodeInterval(7))
     }
 
+    /**
+     * v3 及更早的备份没有 intervalStartEpochDay：调度会回退到 createdAt，
+     * 恢复时也补成创建日，避免编辑器显示"今天"、实际按创建日（可能早一天）触发。
+     */
     @Test
-    fun `time point enabled flag survives`() {
-        val source = listOf(TaskWithTimes(task(), listOf(time(7, 0, enabled = false), time(8, 0))))
+    fun `legacy interval backup without start date anchors on created date`() {
+        val createdAt = 1_700_000_000_000L
+        val json = """{"tasks":[{"name":"x","type":"INTERVAL","intervalValue":6,
+            "intervalUnit":"SHIFT","intervalMinutes":8640,"createdAt":$createdAt,
+            "times":[{"hour":8,"minute":0}]}]}""".trimIndent()
+        val task = AlarmBackup.decode(json).entries[0].task
+        assertEquals(
+            TimeUtils.localDateOf(createdAt).toEpochDay(),
+            task.intervalStartEpochDay,
+        )
+
+        // 非间隔任务不需要锚点，保持为空
+        val dailyJson = """{"tasks":[{"name":"x","type":"DAILY","times":[{"hour":8,"minute":0}]}]}"""
+        assertNull(AlarmBackup.decode(dailyJson).entries[0].task.intervalStartEpochDay)
+    }
+
+    @Test
+    fun `time point enabled flag survives`() {        val source = listOf(TaskWithTimes(task(), listOf(time(7, 0, enabled = false), time(8, 0))))
         val decoded = AlarmBackup.decode(AlarmBackup.encode(source))
         assertEquals(listOf(false, true), decoded.entries[0].times.map { it.enabled })
     }
@@ -234,7 +254,10 @@ class AlarmBackupTest {
         assertEquals(0x7F, interval.weekdaysMask)
         assertEquals(1, interval.snoozeMinutes)
         assertEquals(99, interval.snoozeMaxCount)
-        // 越界的开始日期当成未设置，调度会回退到创建日
-        assertNull(interval.intervalStartEpochDay)
+        // 越界的开始日期当成未设置，并补成创建日（与调度回退一致，界面显示的就是实际锚点）
+        assertEquals(
+            TimeUtils.localDateOf(interval.createdAt).toEpochDay(),
+            interval.intervalStartEpochDay,
+        )
     }
 }

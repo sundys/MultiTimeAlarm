@@ -63,6 +63,9 @@ class AlarmRepository(context: Context) {
                 else dao.updateTime(time.copy(taskId = task.id))
             }
         }
+        // 被删掉的时间点已经不在库里，rescheduleTask 遍历不到它们，必须单独取消系统注册，
+        // 否则会残留一个查不到记录、到点被静默丢弃的闹钟（白唤醒一次，状态栏还会显示）。
+        removedTimeIds.forEach { AlarmScheduler.cancelTime(appContext, it) }
         AlarmScheduler.rescheduleTask(appContext, task.id)
         refreshNextAlarmNotification()
     }

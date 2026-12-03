@@ -86,6 +86,23 @@ interface AlarmDao {
     )
     suspend fun pruneHistory(keep: Int)
 
+    /**
+     * 某时间点在给定区间内是否已有真实响铃记录。
+     * 漏响检测用它排除"其实已经响过"的计划，避免误报。
+     */
+    @Query(
+        "SELECT COUNT(*) FROM alarm_history " +
+            "WHERE timeId = :timeId AND missed = 0 AND triggeredAt BETWEEN :from AND :to"
+    )
+    suspend fun countRingRecords(timeId: Long, from: Long, to: Long): Int
+
+    /** 该时间点在同一计划时刻是否已经补过「漏响」记录（防重复写入） */
+    @Query(
+        "SELECT COUNT(*) FROM alarm_history " +
+            "WHERE timeId = :timeId AND missed = 1 AND triggeredAt = :plannedAt"
+    )
+    suspend fun countMissedRecords(timeId: Long, plannedAt: Long): Int
+
     @Query("DELETE FROM alarm_history")
     suspend fun clearHistory()
 }

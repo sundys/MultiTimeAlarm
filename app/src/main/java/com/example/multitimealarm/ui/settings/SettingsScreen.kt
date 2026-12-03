@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -109,6 +110,37 @@ private fun openAppDetails(context: Context) {
     }
 }
 
+/**
+ * 自启动 / 后台运行属于厂商私有权限，没有通用 API 可查，只能引导到对应入口。
+ *
+ * 这里按厂商给出具体的菜单路径：说明文字写不清，用户在系统设置里根本找不到该点哪一项。
+ */
+private fun autostartHint(): String = when {
+    Build.MANUFACTURER.contains("xiaomi", true) || Build.BRAND.contains("redmi", true) ->
+        "小米/红米：省电与电池 → 应用配置 → 允许自启动"
+    Build.MANUFACTURER.contains("oppo", true) || Build.MANUFACTURER.contains("oneplus", true) ||
+        Build.BRAND.contains("realme", true) ->
+        "ColorOS/一加：本页下方「耗电管理」→ 完全允许后台行为"
+    Build.MANUFACTURER.contains("huawei", true) || Build.MANUFACTURER.contains("honor", true) ->
+        "华为/荣耀：应用启动管理 → 允许自启动与后台活动"
+    Build.MANUFACTURER.contains("vivo", true) || Build.BRAND.contains("iqoo", true) ->
+        "vivo/iQOO：电池 → 后台高耗电 → 允许"
+    else -> "请允许本应用后台运行与自启动，否则进程被清理后闹钟可能不响"
+}
+
+/** 打开自启动相关设置：能直达就直达，其余落到应用详情页由用户按上面的路径操作 */
+private fun openAutostartSettings(context: Context) {
+    val miui = runCatching {
+        context.startActivity(
+            Intent().setClassName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+    if (miui.isFailure) openAppDetails(context)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -133,6 +165,10 @@ fun SettingsScreen(
         mutableStateOf(
             com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
         )
+    }
+    // 「隐藏最近任务卡片」：不在多任务界面显示本应用，避免被误划掉
+    var hideFromRecents by remember {
+        mutableStateOf(com.example.multitimealarm.util.RecentsStore.isHidden(context))
     }
     val versionName = remember {
         runCatching {
@@ -202,6 +238,12 @@ fun SettingsScreen(
                 openNotificationSettings(context)
             }
         }
+    }
+
+    /** 隐藏/恢复最近任务卡片：写设置后立即应用到当前任务，不用等下次启动 */
+    fun setHideFromRecents(enabled: Boolean) {
+        hideFromRecents = enabled
+        com.example.multitimealarm.util.RecentsStore.setHidden(context, enabled)
     }
 
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -284,6 +326,7 @@ fun SettingsScreen(
                 ringtoneName = com.example.multitimealarm.util.RingtoneStore.displayName(context)
                 nextAlarmNotify =
                     com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
+                hideFromRecents = com.example.multitimealarm.util.RecentsStore.isHidden(context)
                 // 刚从系统设置授权/关闭通知渠道回来：按最新授权状态重发一次常驻通知
                 scope.launch {
                     withContext(Dispatchers.IO) {
@@ -404,6 +447,24 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { setNextAlarmNotify(!nextAlarmNotify) },
+                )
+                SettingDivider()
+                SettingItem(
+                    icon = Icons.Filled.VisibilityOff,
+                    iconTint = SettingTint.Indigo,
+                    title = "隐藏最近任务卡片",
+                    subtitle = if (hideFromRecents) {
+                        "多任务界面已隐藏本应用，不会被误划掉；关闭后恢复显示"
+                    } else {
+                        "开启后多任务界面不显示本应用，避免被误划掉导致闹钟失效"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = hideFromRecents,
+                            onCheckedChange = { setHideFromRecents(it) },
+                        )
+                    },
+                    onClick = { setHideFromRecents(!hideFromRecents) },
                 )
             }
 
@@ -530,18 +591,8 @@ fun SettingsScreen(
                     icon = Icons.Filled.Autorenew,
                     iconTint = SettingTint.Amber,
                     title = "自启动设置",
-                    subtitle = "小米/华为等系统需允许后台自启动，否则重启后闹钟可能丢失",
-                    onClick = {
-                        val miui = runCatching {
-                            context.startActivity(
-                                Intent().setClassName(
-                                    "com.miui.securitycenter",
-                                    "com.miui.permcenter.autostart.AutoStartManagementActivity",
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
-                        if (miui.isFailure) openAppDetails(context)
-                    },
+                    subtitle = autostartHint(),
+                    onClick = { openAutostartSettings(context) },
                 )
             }
             Text(

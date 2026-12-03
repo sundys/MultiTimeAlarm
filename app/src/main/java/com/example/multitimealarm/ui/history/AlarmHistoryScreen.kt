@@ -1,5 +1,6 @@
 package com.example.multitimealarm.ui.history
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -134,24 +135,33 @@ private fun HistoryCard(entry: AlarmHistoryEntity) {
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 左侧：实际响铃时间
+            // 左侧：实际响铃时间；漏响记录用错误色 + 计划时间，一眼能把两类区分开
             Text(
                 text = formatAt(entry.triggeredAt, RING_TIME_FORMAT),
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (entry.missed) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.primary,
                 maxLines = 1,
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.taskName,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = entry.taskName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (entry.missed) {
+                        Spacer(Modifier.width(8.dp))
+                        MissedBadge()
+                    }
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "计划 ${scheduledText(entry)} · ${formatAt(entry.triggeredAt, DATE_FORMAT)}",
+                    text = "计划 ${scheduledText(entry)} · ${formatAt(entry.triggeredAt, DATE_FORMAT)}" +
+                        if (entry.missed) " · 到点未响铃" else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -160,6 +170,23 @@ private fun HistoryCard(entry: AlarmHistoryEntity) {
             }
         }
     }
+}
+
+/** 「未响铃」小标签：漏响记录专用 */
+@Composable
+private fun MissedBadge() {
+    Text(
+        text = "未响铃",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
+                shape = MaterialTheme.shapes.extraSmall,
+            )
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
 }
 
 @Composable

@@ -27,9 +27,11 @@ object TimerScheduler {
         try {
             am.setAlarmClock(info, pi)
         } catch (e: SecurityException) {
-            // 精确闹钟权限被拒时降级为 10 分钟窗口，保证倒计时结束仍能提醒
-            Log.w(TAG, "setAlarmClock 被拒绝，降级 setWindow", e)
-            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 10 * 60_000L, pi)
+            // 精确闹钟权限缺失时不能用 setWindow：Doze 下会被推迟到维护窗口，可能晚几个小时。
+            // setAndAllowWhileIdle 非精确，但 Doze 中每 9 分钟允许一次，最多晚几分钟。
+            Log.w(TAG, "setAlarmClock 被拒绝，降级 setAndAllowWhileIdle", e)
+            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+                .onFailure { Log.e(TAG, "降级注册倒计时失败", it) }
         }
     }
 

@@ -14,8 +14,8 @@ import com.example.multitimealarm.util.TimeUtils
  * 多时间点调度器。
  *
  * 核心策略：任务下的每个时间点注册一个独立的 AlarmManager 闹钟
- * （requestCode = 时间点 id），使用 setAlarmClock()（免精确闹钟权限、
- * Doze 下可靠触发并在状态栏显示闹钟图标）。
+ * （requestCode = 时间点 id），使用 setAlarmClock()（Doze 下精确触发并在状态栏显示闹钟图标，
+ * Android 12+ 需要精确闹钟权限，缺失时降级为 setAndAllowWhileIdle）。
  *
  * - DAILY：触发后由 AlarmReceiver 自动续订到下一天
  * - ONCE：触发后该时间点自动禁用；全部触发完则任务自动关闭
@@ -38,12 +38,16 @@ object AlarmScheduler {
         val dao = AppDatabase.getInstance(context).alarmDao()
         val taskWithTimes = dao.getTaskWithTimes(taskId) ?: return
         val task = taskWithTimes.task
+        // 整轮用同一个 now，避免逐个时间点取时导致前后判定基准不一致
+        val now = System.currentTimeMillis()
 
         var scheduledAny = false
         for (time in taskWithTimes.times) {
-            cancelTime(context, time.id)
+            // 只取消"正常触发"槽位，保留贪睡槽位：
+            // 用户点了贪睡后再发生一次重排（冷启动、改配置），贪睡闹钟不应被顺手取消
+            cancelTime(context, time.id, includeSnooze = false)
             if (task.enabled && time.enabled) {
-                val triggerAt = TimeUtils.nextTriggerAt(task, time)
+                val triggerAt = TimeUtils.nextTriggerAt(task, time, now)
                 if (triggerAt != null) {
                     scheduleTime(context, time.id, triggerAt)
                     Log.i(TAG, "已调度 时间点=${time.id} 触发=${java.util.Date(triggerAt)}")
@@ -52,8 +56,18 @@ object AlarmScheduler {
                     Log.i(TAG, "时间点 ${time.id} 无下次触发（type=${task.type}, unit=${task.intervalUnit}, value=${task.intervalValue}）")
                 }
                 if (triggerAt == null && task.type == com.example.multitimealarm.data.TaskType.ONCE) {
-                    // 一次性时间点已过期（如错过触发），自动失效
-                    dao.setTimeEnabled(time.id, false)
+                    // 一次性时间点已过期（如错过触发），自动失效。
+                    // 但若计划时刻刚过去几分钟，说明这次触发正在路上（闹钟到点冷启动时的竞态），
+                    // 交给 AlarmReceiver 正常响铃，不能在这里关掉。
+                    val firingNow = TimeUtils.isWithinTriggerGrace(
+                        TimeUtils.onceTriggerAt(task, time), now,
+                    )
+                    if (firingNow) {
+                        Log.i(TAG, "时间点 ${time.id} 正在触发窗口内，保留给接收器处理")
+                        scheduledAny = true
+                    } else {
+                        dao.setTimeEnabled(time.id, false)
+                    }
                 }
             }
         }
@@ -99,36 +113,42 @@ object AlarmScheduler {
     }
 
     fun scheduleTime(context: Context, timeId: Long, triggerAt: Long) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pi = pendingIntent(context, timeId.toInt())
-        val info = AlarmManager.AlarmClockInfo(triggerAt, mainActivityIntent(context))
-        try {
-            // setAlarmClock 精确触发；部分 ROM（如 ColorOS 15）要求精确闹钟权限
-            am.setAlarmClock(info, pi)
-        } catch (e: SecurityException) {
-            // 权限被拒时降级为 10 分钟窗口的闹钟（可能略延迟，但保证能响且不崩溃）
-            Log.w(TAG, "setAlarmClock 被拒绝，降级 setWindow", e)
-            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 10 * 60_000L, pi)
-        }
+        scheduleAlarmClock(context, triggerAt, pendingIntent(context, timeId.toInt()))
+        // 记下计划触发时刻，供冷启动时的漏响检测比对（取消 / 触发后会移除）
+        com.example.multitimealarm.util.PendingAlarmStore.record(context, timeId, triggerAt)
     }
 
-    fun cancelTime(context: Context, timeId: Long) {
+    fun cancelTime(context: Context, timeId: Long, includeSnooze: Boolean = true) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.cancel(pendingIntent(context, timeId.toInt()))
-        am.cancel(pendingIntent(context, timeId.toInt() + SNOOZE_REQUEST_OFFSET))
+        if (includeSnooze) {
+            am.cancel(pendingIntent(context, timeId.toInt() + SNOOZE_REQUEST_OFFSET))
+        }
+        com.example.multitimealarm.util.PendingAlarmStore.remove(context, timeId)
     }
 
     /** 贪睡：为该时间点追加一次 N 分钟后的一次性触发（独立 requestCode，不影响主闹钟） */
     fun snooze(context: Context, timeId: Long, delayMinutes: Long = TimeUtils.SNOOZE_MINUTES) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val triggerAt = System.currentTimeMillis() + delayMinutes * 60_000L
-        val pi = snoozePendingIntent(context, timeId.toInt())
+        scheduleAlarmClock(context, triggerAt, snoozePendingIntent(context, timeId.toInt()))
+    }
+
+    /**
+     * 注册一个精确闹钟；缺少精确闹钟权限时降级。
+     *
+     * 降级不能用 setWindow：它在 Doze 下会被推迟到维护窗口，可能晚几个小时，等于失效。
+     * `setAndAllowWhileIdle` 虽然不精确，但 Doze 中每 9 分钟就允许触发一次，最多晚几分钟。
+     */
+    private fun scheduleAlarmClock(context: Context, triggerAt: Long, pi: PendingIntent) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val info = AlarmManager.AlarmClockInfo(triggerAt, mainActivityIntent(context))
         try {
+            // setAlarmClock 属于"系统闹钟"，Doze 下精确触发，但 Android 12+ 同样需要精确闹钟权限
             am.setAlarmClock(info, pi)
         } catch (e: SecurityException) {
-            Log.w(TAG, "贪睡 setAlarmClock 被拒绝，降级 setWindow", e)
-            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 10 * 60_000L, pi)
+            Log.w(TAG, "setAlarmClock 被拒绝（缺少精确闹钟权限），降级 setAndAllowWhileIdle", e)
+            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+                .onFailure { Log.e(TAG, "降级注册闹钟失败", it) }
         }
     }
 

@@ -1,5 +1,6 @@
 package com.example.multitimealarm.scheduler
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,12 +12,14 @@ import kotlinx.coroutines.launch
 /**
  * 系统事件触发的全量重调度。
  *
- * 以下四种系统事件都会让本包已注册的闹钟失效或算错，必须重新注册一遍：
+ * 以下五种系统事件都会让本包已注册的闹钟失效或算错，必须重新注册一遍：
  * - 开机完成（BOOT_COMPLETED）：重启后系统不保留任何 AlarmManager 注册
  * - App 被更新（MY_PACKAGE_REPLACED）：**包被替换时系统会清空该包的全部闹钟**，
  *   不清的话用户更新完不打开 App 就一直不会响
  * - 时区变更（TIMEZONE_CHANGED）：闹钟按绝对时刻注册，「每天 8:00」会随新时区漂移
  * - 系统时间被改（TIME_SET）：同理
+ * - 重新授予精确闹钟权限（SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED，Android 12+）：
+ *   权限被撤销时系统会**删除本包已注册的全部精确闹钟**，授权后不补排就要等下次开机
  *
  * 这些都是 Android 8+ 允许静态注册的隐式广播例外，可以直接在清单里声明。
  */
@@ -27,6 +30,8 @@ class BootReceiver : BroadcastReceiver() {
         Intent.ACTION_MY_PACKAGE_REPLACED,
         Intent.ACTION_TIMEZONE_CHANGED,
         Intent.ACTION_TIME_CHANGED,
+        // 系统常量在 API 31 才公开，但它是编译期内联的字符串，低版本上只是永远收不到
+        AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
     )
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -35,6 +40,11 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // 调度异常只记日志，避免崩溃循环
+                runCatching {
+                    // 先补记漏响（关机期间 / 被系统清掉的那些），再重排；
+                    // 顺序反了会被重排覆盖掉计划表，漏响就查不到了
+                    MissedAlarmChecker.checkAndRecord(context.applicationContext)
+                }.onFailure { Log.e(TAG, "漏响检测失败（${intent.action}）", it) }
                 runCatching {
                     // force：这些事件发生后系统侧的注册已经不可信，必须按当前时区重算
                     AlarmScheduler.rescheduleAll(context.applicationContext, force = true)

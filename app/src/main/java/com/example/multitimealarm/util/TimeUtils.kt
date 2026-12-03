@@ -30,6 +30,15 @@ object TimeUtils {
     /** 轮班周期上限（天）：与备份里的间隔上限保持一致，防止异常值把日期推到溢出 */
     private const val SHIFT_MAX_STEP = 100_000
 
+    /**
+     * 触发宽限窗口：计划时刻已经过去但不超过这个范围的，视为"正在触发"。
+     *
+     * 用于化解冷启动时的竞态——闹钟到点会把进程拉起来，`Application.onCreate` 的全量重排
+     * 与 `AlarmReceiver` 同时运行；重排可能先把已过期的一次性时间点关掉，接收器随后读到
+     * enabled=false 就会把这次触发丢掉。2 分钟足够覆盖查询与广播分发的耗时。
+     */
+    const val TRIGGER_GRACE_MS = 2 * 60_000L
+
     private val HHMM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
     private val YEAR_MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日")
@@ -37,6 +46,15 @@ object TimeUtils {
     /** 下次响铃时刻的 HH:mm（24 小时制） */
     fun formatHhmm(epochMillis: Long): String =
         HHMM_FORMATTER.format(LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.systemDefault()))
+
+    /**
+     * 时间戳对应的本地日期。
+     *
+     * 间隔循环的任务没有存开始日期时，调度会把「创建日」当锚点；
+     * 编辑器与备份恢复也要用同一个换算，否则会出现"界面显示今天、实际按昨天触发"的偏差。
+     */
+    fun localDateOf(epochMillis: Long): LocalDate =
+        Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate()
 
     /** 下次响铃时刻的「M月d日」；不是今年时带上年份（生日等跨年提醒避免误读） */
     fun formatMonthDay(epochMillis: Long): String {
@@ -316,4 +334,15 @@ object TimeUtils {
             cal.timeInMillis
         }.getOrNull()
     }
+
+    /**
+     * 计划触发时刻是否落在 [TRIGGER_GRACE_MS] 宽限窗口内（含正好到点的瞬间）。
+     *
+     * 只有一个方向：计划时刻可以略早于 now（系统分发/查库耗时），但不接受"还没到点"。
+     */
+    fun isWithinTriggerGrace(
+        plannedAt: Long?,
+        now: Long = System.currentTimeMillis(),
+        graceMs: Long = TRIGGER_GRACE_MS,
+    ): Boolean = plannedAt != null && now - plannedAt in 0..graceMs
 }
