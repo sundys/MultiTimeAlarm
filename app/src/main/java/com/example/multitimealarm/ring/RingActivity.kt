@@ -13,29 +13,33 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardDoubleArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +50,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -190,11 +199,6 @@ class RingActivity : ComponentActivity() {
                 // 倒计时提醒（timeId = 0）没有可续期的任务，不提供贪睡
                 snoozeAvailable = info.timeId > 0 &&
                     (info.snoozeMaxCount == 0 || info.snoozeCount < info.snoozeMaxCount),
-                snoozeHint = if (info.snoozeMaxCount == 0) {
-                    "第 ${info.snoozeCount + 1} 次"
-                } else {
-                    "剩余 ${info.snoozeMaxCount - info.snoozeCount} 次"
-                },
                 onDismiss = {
                     RingService.stop(this)
                     finish()
@@ -227,7 +231,6 @@ private fun RingScreen(
     note: String,
     snoozeMinutes: Int,
     snoozeAvailable: Boolean,
-    snoozeHint: String,
     onDismiss: () -> Unit,
     onSnooze: () -> Unit,
 ) {
@@ -244,56 +247,150 @@ private fun RingScreen(
     }
     val accent = MaterialTheme.colorScheme.primary
 
-    Column(
+    // 上划关闭：拖动距离按密度换算成像素，超过阈值松手即关闭
+    val swipeThresholdPx = with(LocalDensity.current) { 120.dp.toPx() }
+    var dragPx by remember { mutableFloatStateOf(0f) }
+    val dismissProgress = (dragPx / swipeThresholdPx).coerceIn(0f, 1f)
+
+    Surface(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (dragPx >= swipeThresholdPx) onDismiss() else dragPx = 0f
+                    },
+                    onDragCancel = { dragPx = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        // 只跟随向上拖动，向下拉不产生位移
+                        if (dragAmount < 0f || dragPx > 0f) {
+                            dragPx = (dragPx - dragAmount).coerceIn(0f, swipeThresholdPx * 1.3f)
+                            change.consume()
+                        }
+                    },
+                )
+            }
+            // 去掉可见的关闭按钮后，给读屏用户保留一个"关闭闹钟"操作
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("关闭闹钟") {
+                        onDismiss()
+                        true
+                    }
+                )
+            },
+        color = Color.Black,
     ) {
-        Text(
-            text = taskName.ifBlank { "闹钟" },
-            style = MaterialTheme.typography.headlineMedium,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-        )
-        if (note.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = note,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.7f),
-                textAlign = TextAlign.Center,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp)
+                // 跟随手指上移并淡出：视觉上"把闹钟划走"
+                .graphicsLayer {
+                    translationY = -dragPx
+                    alpha = 1f - dismissProgress * 0.75f
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            // 标题整体上移约两行，给下方的时间圆与按钮留出更宽松的层次
+            Column(
+                modifier = Modifier.offset(y = (-44).dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = taskName.ifBlank { "闹钟" },
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                if (note.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(36.dp))
+            PulsingTime(timeText = timeText, accent = accent)
+
+            // 贪睡按钮：宽度随文字自适应，填充色与时间圆保持一致
+            if (snoozeAvailable) {
+                Spacer(Modifier.height(28.dp))
+                Button(
+                    onClick = onSnooze,
+                    modifier = Modifier.height(52.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        // 填充浅紫色（与主题主色一致），文字用主色上的对比色
+                        containerColor = accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 28.dp),
+                ) {
+                    Text(
+                        text = "再等 $snoozeMinutes 分钟",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            }
+
+            // 上划指引放在贪睡按钮下面一行：远离屏幕底部的手势区，
+            // 在这个高度上划不会被系统识别为回桌面 / 最近任务。
+            // 再向下偏移约四行文字高度，进一步拉开与按钮的距离
+            Spacer(Modifier.height(20.dp))
+            SwipeUpHint(
+                progress = dismissProgress,
+                modifier = Modifier.offset(y = 88.dp),
             )
         }
+    }
+}
 
-        Spacer(Modifier.height(36.dp))
-        PulsingTime(timeText = timeText, accent = accent)
-
-        Spacer(Modifier.height(48.dp))
-        Button(
-            onClick = onDismiss,
+/**
+ * 动态上划指引：箭头循环上浮 + 呼吸式透明度，拖动超过阈值后提示改为「松手关闭」。
+ */
+@Composable
+private fun SwipeUpHint(progress: Float, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "swipeUpHint")
+    val floatY by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -10f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hintY",
+    )
+    val hintAlpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hintAlpha",
+    )
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(
+            // 双箭头图标：比单箭头更明确地表达"向上滑动"
+            imageVector = Icons.Filled.KeyboardDoubleArrowUp,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = hintAlpha),
             modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp),
-            shape = RoundedCornerShape(28.dp),
-        ) {
-            Text("关闭", style = MaterialTheme.typography.titleMedium)
-        }
-        if (snoozeAvailable) {
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = onSnooze,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(28.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-            ) {
-                Text("再等 $snoozeMinutes 分钟（$snoozeHint）", style = MaterialTheme.typography.titleMedium)
-            }
-        }
+                .size(32.dp)
+                .offset(y = floatY.dp),
+        )
+        Text(
+            text = if (progress >= 1f) "松手关闭" else "上划关闭",
+            // 比原来的 bodyMedium（14sp）大 2 号
+            style = MaterialTheme.typography.bodyLarge,
+            color = Color.White.copy(alpha = 0.85f),
+        )
     }
 }
 
