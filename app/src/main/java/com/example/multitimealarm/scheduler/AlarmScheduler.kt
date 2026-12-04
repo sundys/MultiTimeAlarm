@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.example.multitimealarm.data.AlarmTaskEntity
 import com.example.multitimealarm.data.AlarmTimeEntity
@@ -55,6 +56,23 @@ object AlarmScheduler {
                 val triggerAt = TimeUtils.nextTriggerAt(task, time, now, calendar)
                 if (triggerAt != null) {
                     scheduleTime(context, time.id, triggerAt)
+                    // 同步一份到 device-protected 存储：重启后未解锁时也能恢复这次闹钟
+                    DirectBootAlarms.put(
+                        context,
+                        DirectBootAlarms.Item(
+                            timeId = time.id,
+                            triggerAt = triggerAt,
+                            hour = time.hour,
+                            minute = time.minute,
+                            second = time.second,
+                            taskName = task.name,
+                            note = task.note,
+                            snoozeMinutes = task.snoozeMinutes,
+                            snoozeMaxCount = task.snoozeMaxCount,
+                            snoozeCount = time.snoozeCount,
+                            vibrate = task.vibrate,
+                        ),
+                    )
                     Log.i(TAG, "已调度 时间点=${time.id} 触发=${java.util.Date(triggerAt)}")
                     scheduledAny = true
                 } else {
@@ -117,6 +135,29 @@ object AlarmScheduler {
         }
     }
 
+    /**
+     * 重启后、用户首次解锁前调用：按 [DirectBootAlarms] 里的绝对触发时刻恢复闹钟。
+     *
+     * 此时 Room / 普通 SharedPreferences 都不可用，因此只重注册系统闹钟，
+     * 不重新计算、不写漏响计划表；解锁后 BootReceiver 的 BOOT_COMPLETED 会再全量重排一次。
+     */
+    fun restoreFromDirectBoot(context: Context) {
+        val now = System.currentTimeMillis()
+        DirectBootAlarms.all(context)
+            .filter { it.triggerAt > now }
+            .forEach { item ->
+                runCatching {
+                    scheduleAlarmClock(
+                        context,
+                        item.triggerAt,
+                        pendingIntent(context, item.timeId.toInt()),
+                    )
+                }.onFailure {
+                    Log.w(TAG, "直接启动恢复闹钟失败（时间点 ${item.timeId}）", it)
+                }
+            }
+    }
+
     fun scheduleTime(context: Context, timeId: Long, triggerAt: Long) {
         scheduleAlarmClock(context, triggerAt, pendingIntent(context, timeId.toInt()))
         // 记下计划触发时刻，供冷启动时的漏响检测比对（取消 / 触发后会移除）
@@ -130,6 +171,8 @@ object AlarmScheduler {
             am.cancel(pendingIntent(context, timeId.toInt() + SNOOZE_REQUEST_OFFSET))
         }
         com.example.multitimealarm.util.PendingAlarmStore.remove(context, timeId)
+        // 任务被删除/关闭/时间点被删时，直接启动快照也要同步移除
+        DirectBootAlarms.remove(context, timeId)
     }
 
     /** 贪睡：为该时间点追加一次 N 分钟后的一次性触发（独立 requestCode，不影响主闹钟） */
@@ -147,14 +190,32 @@ object AlarmScheduler {
     private fun scheduleAlarmClock(context: Context, triggerAt: Long, pi: PendingIntent) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val info = AlarmManager.AlarmClockInfo(triggerAt, mainActivityIntent(context))
-        try {
-            // setAlarmClock 属于"系统闹钟"，Doze 下精确触发，但 Android 12+ 同样需要精确闹钟权限
-            am.setAlarmClock(info, pi)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "setAlarmClock 被拒绝（缺少精确闹钟权限），降级 setAndAllowWhileIdle", e)
-            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
-                .onFailure { Log.e(TAG, "降级注册闹钟失败", it) }
+        // 精确闹钟权限既影响触发精度，也影响"到点后能否启动前台服务"的豁免：
+        // 没有它时不要直接抛给下面的 setAndAllowWhileIdle（那会变成不精确闹钟）
+        val canExact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        if (canExact) {
+            try {
+                // setAlarmClock 属于"系统闹钟"，Doze 下精确触发，但 Android 12+ 同样需要精确闹钟权限
+                am.setAlarmClock(info, pi)
+                return
+            } catch (e: SecurityException) {
+                Log.w(TAG, "setAlarmClock 被拒绝（缺少精确闹钟权限）", e)
+            }
+        } else {
+            Log.w(TAG, "未授权精确闹钟，降级为 setExactAndAllowWhileIdle")
         }
+
+        // 退一步仍优先用精确通道；setExactAndAllowWhileIdle 在没有权限时同样会抛 SecurityException
+        val exact = runCatching {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }.onFailure {
+            Log.w(TAG, "setExactAndAllowWhileIdle 不可用，降级 setAndAllowWhileIdle", it)
+        }.isSuccess
+        if (exact) return
+
+        // 最后的兜底：不精确但与 setAlarmClock 的差别只是可能晚几分钟（Doze 维护窗口）
+        runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+            .onFailure { Log.e(TAG, "降级注册闹钟失败", it) }
     }
 
     private fun pendingIntent(context: Context, requestCode: Int): PendingIntent {

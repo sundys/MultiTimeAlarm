@@ -9,6 +9,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -21,6 +23,15 @@ import com.example.multitimealarm.ring.RingActivity
 object AlarmNotifier {
 
     private const val CHANNEL_ID = "alarm_ring"
+
+    /**
+     * 兜底响铃渠道：前台服务启动失败时由系统直接播放闹钟铃声。
+     *
+     * 与正常响铃渠道分开，因为渠道声音一旦创建就不可修改；
+     * 这条渠道必须带声音，否则"服务没起来"就等同于"完全静默"。
+     */
+    private const val FALLBACK_CHANNEL_ID = "alarm_ring_fallback"
+
     /** 前台服务启动失败时的兜底通知 id（与 RingService 的响铃/错过通知错开） */
     private const val FALLBACK_NOTIFICATION_ID = 1003
 
@@ -38,12 +49,46 @@ object AlarmNotifier {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = context.getString(R.string.alarm_channel_desc)
+            // 锁屏可见：全屏响铃页/响铃通知在锁屏上要能直接看到
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             // 不再调用 setBypassDnd(true)：它需要 ACCESS_NOTIFICATION_POLICY（通知策略访问），
             // 本应用没有声明该权限，渠道上的这个标记不会生效；
             // 免打扰下能否响铃由用户的渠道设置决定，渠道本身已是 IMPORTANCE_HIGH。
         }
-        context.getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(channel)
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
+        ensureFallbackChannel(context)
+    }
+
+    /**
+     * 兜底渠道：系统直接播放闹钟铃声与振动。
+     *
+     * 前台服务被 Android 12+ 的后台启动限制拒绝时，这是唯一还能出声的路径；
+     * 渠道声音只在这里设置一次（之后不可改），用系统默认闹钟铃声 + USAGE_ALARM。
+     */
+    private fun ensureFallbackChannel(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(FALLBACK_CHANNEL_ID) != null) return
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val channel = NotificationChannel(
+            FALLBACK_CHANNEL_ID,
+            "闹钟响铃（兜底）",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "响铃服务无法启动时，由系统直接播放闹钟铃声"
+            setSound(soundUri, attributes)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 400)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        runCatching { manager.createNotificationChannel(channel) }
     }
 
     /**
@@ -172,36 +217,60 @@ object AlarmNotifier {
             time.snoozeCount,
         )
         // Android 12+ 后台启动前台服务受限、部分 ROM 直接拒绝启动时，
-        // 前台服务会起不来 → 连通知都不会有。这里降级为一条高优先级通知，保证闹钟至少能被看到。
-        if (!started) postFallbackRingNotification(context, task, time)
+        // 前台服务会起不来 → 连通知都不会有。这里降级为一条**带闹钟声音**的通知，
+        // 保证锁屏/黑屏下至少能听到提醒。
+        if (!started) {
+            postFallbackRingNotification(
+                context,
+                timeId = time.id,
+                taskName = task.name,
+                snoozeMinutes = task.snoozeMinutes,
+                snoozeMaxCount = task.snoozeMaxCount,
+                snoozeCount = time.snoozeCount,
+                note = task.note,
+                vibrate = task.vibrate,
+            )
+        }
     }
 
-    /** 前台服务启动失败时的兜底通知（权限已在 canPostNotifications 中显式检查） */
+    /**
+     * 兜底响铃通知：前台服务启动失败时使用。
+     *
+     * 走 [FALLBACK_CHANNEL_ID]（渠道自带闹钟铃声与振动），并带全屏意图，
+     * 这样即使进程无法长期存活，系统也会替我们出声并给出可点击的响铃入口。
+     */
     @SuppressLint("MissingPermission")
-    private fun postFallbackRingNotification(
+    fun postFallbackRingNotification(
         context: Context,
-        task: AlarmTaskEntity,
-        time: AlarmTimeEntity,
+        timeId: Long,
+        taskName: String,
+        snoozeMinutes: Int,
+        snoozeMaxCount: Int,
+        snoozeCount: Int,
+        note: String,
+        vibrate: Boolean,
     ) {
-        val manager = NotificationManagerCompat.from(context)
         if (!canPostNotifications(context)) return
+        ensureFallbackChannel(context)
+        val manager = NotificationManagerCompat.from(context)
         val contentIntent = PendingIntent.getActivity(
             context,
-            time.id.toInt(),
+            (timeId and 0x7fffffffL).toInt(),
             ringActivityIntent(
-                context, time.id, task.name,
-                task.snoozeMinutes, task.snoozeMaxCount, time.snoozeCount,
-                task.note, task.vibrate,
+                context, timeId, taskName,
+                snoozeMinutes, snoozeMaxCount, snoozeCount, note, vibrate,
             ),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, FALLBACK_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(task.name.ifBlank { context.getString(R.string.default_task_name) })
+            .setContentTitle(taskName.ifBlank { context.getString(R.string.default_task_name) })
             .setContentText("提醒时间到，点击查看")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentIntent)
+            .setFullScreenIntent(contentIntent, true)
             .setAutoCancel(true)
             .build()
         runCatching { manager.notify(FALLBACK_NOTIFICATION_ID, notification) }

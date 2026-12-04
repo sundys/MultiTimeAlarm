@@ -6,6 +6,8 @@
     <!-- 检测更新需要联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 响铃期间持有 CPU 唤醒锁：黑屏/锁屏后设备休眠会推迟 MediaPlayer 的 prepare 回调与播放 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- 悬浮窗：ColorOS 等国产 ROM 的"后台弹窗"管控依据，授权后到点才能直接弹出响铃页 -->
@@ -52,11 +54,13 @@
 
         <service
             android:name=".ring.RingService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
         <receiver
             android:name=".scheduler.AlarmReceiver"
+            android:directBootAware="true"
             android:exported="false" />
 
         <!-- 计时 Tab 倒计时到点入口 -->
@@ -73,9 +77,11 @@
              重新授予精确闹钟权限（撤权时系统会删掉本包全部精确闹钟） -->
         <receiver
             android:name=".scheduler.BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />

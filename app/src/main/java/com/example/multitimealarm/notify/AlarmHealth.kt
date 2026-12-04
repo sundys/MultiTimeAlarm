@@ -52,7 +52,7 @@ object AlarmHealth {
         if (!canFullScreen(context)) {
             issues += AlarmHealthIssue(
                 title = "全屏通知未授权",
-                detail = "亮屏时只弹横幅，锁屏或灭屏才会自动弹出响铃页",
+                detail = "锁屏时不会自动弹出响铃页（铃声与通知仍会响），需要全屏提醒请在系统设置里允许",
                 critical = false,
             )
         }
@@ -68,8 +68,8 @@ object AlarmHealth {
         if (!exactAlarmAllowed(context)) {
             issues += AlarmHealthIssue(
                 title = "精确闹钟未授权",
-                detail = "闹钟可能晚几分钟才响",
-                critical = false,
+                detail = "锁屏/休眠时可能不响或明显延迟，请在系统设置里允许「闹钟和提醒」",
+                critical = true,
             )
         }
 

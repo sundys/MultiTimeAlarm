@@ -61,11 +61,20 @@ object RingtoneStore {
         prefs(context).getString(KEY_RINGTONE, null)
 
     /** 解析为可播放的铃声 URI；静音返回 null */
-    fun resolveUri(context: Context): Uri? = when (val raw = loadRaw(context)) {
-        SILENT -> null
-        null -> defaultAlarmUri()
-        else -> resolveStored(raw)
+    fun resolveUri(context: Context): Uri? {
+        // 重启后首次解锁前读不到 credential 存储的自定义铃声，直接回退系统默认铃声，
+        // 避免直接启动阶段访问 CE SharedPreferences 抛异常导致整个响铃失败
+        if (!isUserUnlocked(context)) return defaultAlarmUri()
+        return when (val raw = loadRaw(context)) {
+            SILENT -> null
+            null -> defaultAlarmUri()
+            else -> resolveStored(raw)
+        }
     }
+
+    private fun isUserUnlocked(context: Context): Boolean = runCatching {
+        context.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked ?: true
+    }.getOrDefault(true)
 
     /** 私有目录里的拷贝优先，文件不在了就回退系统默认铃声 */
     private fun resolveStored(raw: String): Uri? {

@@ -7,6 +7,7 @@ import android.util.Log
 import com.example.multitimealarm.data.AlarmDao
 import com.example.multitimealarm.data.AlarmHistoryEntity
 import com.example.multitimealarm.data.AlarmTaskEntity
+import com.example.multitimealarm.data.AlarmTimeEntity
 import com.example.multitimealarm.data.AppDatabase
 import com.example.multitimealarm.data.TaskType
 import com.example.multitimealarm.notify.AlarmNotifier
@@ -42,6 +43,13 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handleTrigger(context: Context, timeId: Long, snooze: Boolean) {
+        // 重启后、用户首次解锁前：Room 与普通 SharedPreferences 不可用，
+        // 只能按 device-protected 快照响铃；真正的状态推进等解锁后 BOOT_COMPLETED 重排
+        if (!isUserUnlocked(context)) {
+            handleLockedTrigger(context, timeId, snooze)
+            return
+        }
+
         val dao = AppDatabase.getInstance(context).alarmDao()
         val time = dao.getTime(timeId) ?: return
         val taskWithTimes = dao.getTaskWithTimes(time.taskId) ?: return
@@ -108,6 +116,41 @@ class AlarmReceiver : BroadcastReceiver() {
         // 响铃后续订或关闭会影响「下个闹钟」，同步刷新常驻通知
         runCatching { AlarmNotifier.refreshNextAlarmNotification(context) }
             .onFailure { Log.w(TAG, "刷新下个闹钟通知失败", it) }
+    }
+
+    /** 当前用户是否已解锁（直接启动阶段为 false，credential 存储不可用） */
+    private fun isUserUnlocked(context: Context): Boolean = runCatching {
+        context.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked ?: true
+    }.getOrDefault(true)
+
+    /**
+     * 解锁前的响铃：只带任务名称等最小信息，不读写数据库。
+     *
+     * 状态推进与下一次续订交给解锁后的 BOOT_COMPLETED 全量重排；
+     * 这里最多响一次，不影响之后的正常调度。
+     */
+    private fun handleLockedTrigger(context: Context, timeId: Long, snooze: Boolean) {
+        // 贪睡依赖 Room 与 PendingAlarmStore，解锁前不支持
+        if (snooze) return
+        val item = DirectBootAlarms.all(context).firstOrNull { it.timeId == timeId } ?: return
+        DirectBootAlarms.remove(context, timeId)
+        val task = AlarmTaskEntity(
+            name = item.taskName.ifBlank { "定时提醒" },
+            type = TaskType.ONCE,
+            snoozeMinutes = item.snoozeMinutes,
+            snoozeMaxCount = item.snoozeMaxCount,
+            vibrate = item.vibrate,
+            note = item.note,
+        )
+        val time = AlarmTimeEntity(
+            id = item.timeId,
+            taskId = 0L,
+            hour = item.hour,
+            minute = item.minute,
+            second = item.second,
+            snoozeCount = item.snoozeCount,
+        )
+        AlarmNotifier.notifyRing(context, task, time)
     }
 
     /**

@@ -7,12 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -20,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import com.example.multitimealarm.R
 import com.example.multitimealarm.data.AlarmTimeEntity
 import com.example.multitimealarm.data.AlarmTaskEntity
+import com.example.multitimealarm.notify.AlarmNotifier
 
 /**
  * 响铃前台服务：铃声与振动由前台服务承载，
@@ -116,6 +120,20 @@ class RingService : Service() {
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
 
+    /**
+     * 响铃期间持有的 CPU 唤醒锁。
+     *
+     * 这是锁屏/黑屏能否出声的关键：闹钟广播只带一段很短的唤醒锁，
+     * 服务启动后如果不自己持锁，`MediaPlayer.prepareAsync()` 的回调可能一直等到
+     * 用户点亮屏幕才执行，表现就是"解锁后才响"。
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    /** 默认铃声是否已经重试过，避免坏铃声导致无限重建播放器 */
+    private var fallbackRingtoneTried = false
+
     // 超时后要用这些信息拼"错过闹钟"通知
     private var lastTimeId = -1L
     private var lastTaskName = ""
@@ -154,9 +172,26 @@ class RingService : Service() {
         lastSnoozeMaxCount = snoozeMaxCount
         lastVibrate = vibrate
 
-        startAsForeground(
+        // 先持唤醒锁并请求音频焦点，再启动前台通知与播放：
+        // 保证从服务启动到 MediaPlayer 真正出声期间 CPU 不会再次休眠（锁屏不响的主因）
+        acquireWakeLock()
+        requestAudioFocus()
+        fallbackRingtoneTried = false
+
+        val foregroundOk = startAsForeground(
             taskName, note, timeId, snoozeMinutes, snoozeMaxCount, snoozeCount, vibrate,
         )
+        if (!foregroundOk) {
+            // 前台服务起不来（权限缺失 / 被系统拒绝）：改成带闹钟声音的兜底通知，
+            // 否则用户只会看到一条静音通知，锁屏时等于完全没提醒
+            AlarmNotifier.postFallbackRingNotification(
+                this, timeId, taskName, snoozeMinutes, snoozeMaxCount, snoozeCount, note, vibrate,
+            )
+            stopRing()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         startRing(vibrate)
 
         // 超时未处理自动停止响铃
@@ -167,6 +202,7 @@ class RingService : Service() {
         return START_NOT_STICKY
     }
 
+    /** @return 是否成功进入前台；失败时调用方改用带声音的兜底通知 */
     private fun startAsForeground(
         taskName: String,
         note: String,
@@ -175,7 +211,7 @@ class RingService : Service() {
         snoozeMaxCount: Int,
         snoozeCount: Int,
         vibrate: Boolean,
-    ) {
+    ): Boolean {
         val fullScreenIntent = RingActivity.intent(
             this, timeId, taskName, snoozeMinutes, snoozeMaxCount, snoozeCount, note, vibrate,
         )
@@ -191,19 +227,87 @@ class RingService : Service() {
             .setContentText("提醒时间到")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentPi)
             .setFullScreenIntent(contentPi, true)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.onFailure {
+            Log.e(TAG, "startForeground 失败，降级为带声音的兜底通知", it)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 持有一条带超时的 CPU 唤醒锁，覆盖 `prepareAsync` 回调与整个响铃过程。
+     *
+     * 闹钟广播自带的唤醒锁很短；如果不在这里续上，设备在锁屏后再次休眠，
+     * 播放器回调会被推迟到用户点亮/解锁屏幕，表现就是"解锁后才响"。
+     */
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "MultiTimeAlarm:ring",
+            ).apply {
+                setReferenceCounted(false)
+                acquire(TIMEOUT_MS + 60_000L)
+            }
+        }.onFailure { Log.w(TAG, "获取响铃唤醒锁失败", it) }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+            .onFailure { Log.w(TAG, "释放响铃唤醒锁失败", it) }
+        wakeLock = null
+    }
+
+    /**
+     * 请求闹钟音频焦点。
+     *
+     * 除了避免被其他应用的音频压住，Android 15+ 对"未请求焦点的后台播放"会直接静音；
+     * 提前请求可以把这类系统限制挡在前面。
+     */
+    private fun requestAudioFocus() {
+        val manager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(attributes)
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener { change ->
+                // 闹钟坚持响完：即使其他应用抢焦点也保持播放，仅记录便于排查
+                Log.i(TAG, "音频焦点变化：$change")
+            }
+            .build()
+        audioManager = manager
+        audioFocusRequest = request
+        runCatching { manager.requestAudioFocus(request) }
+            .onFailure { Log.w(TAG, "请求音频焦点失败", it) }
+    }
+
+    private fun releaseAudioFocus() {
+        val manager = audioManager
+        val request = audioFocusRequest
+        if (manager != null && request != null) {
+            runCatching { manager.abandonAudioFocusRequest(request) }
         }
+        audioManager = null
+        audioFocusRequest = null
     }
 
     private fun startRing(enableVibration: Boolean) {
@@ -244,12 +348,24 @@ class RingService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
+            // 播放期间由播放器自己续持 CPU 唤醒锁，避免黑屏后音频被挂起。
+            // 个别 ROM 未授予 WAKE_LOCK 时不影响播放本身，只记日志
+            runCatching { player.setWakeMode(this@RingService, PowerManager.PARTIAL_WAKE_LOCK) }
+                .onFailure { Log.w(TAG, "设置播放器唤醒模式失败", it) }
             player.isLooping = true
             player.setOnPreparedListener { it.start() }
-            player.setOnErrorListener { failed, _, _ ->
+            player.setOnErrorListener { failed, what, extra ->
+                Log.w(TAG, "铃声播放出错（what=$what, extra=$extra），尝试回退系统默认铃声")
                 // 出错时释放，避免留下一个永远不响也无法复用的实例
                 if (mediaPlayer === failed) mediaPlayer = null
                 runCatching { failed.release() }
+                // 异步播放失败（自定义铃声损坏、URI 失效等）时回退一次系统默认铃声，
+                // 否则只会振动不出声，用户会以为闹钟坏了
+                if (!fallbackRingtoneTried) {
+                    fallbackRingtoneTried = true
+                    val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    if (fallback != null) mediaPlayer = openPlayer(fallback)
+                }
                 true
             }
             player.prepareAsync()
@@ -321,6 +437,9 @@ class RingService : Service() {
         mediaPlayer = null
         vibrator?.cancel()
         vibrator = null
+        releaseAudioFocus()
+        releaseWakeLock()
+        fallbackRingtoneTried = false
     }
 
     override fun onDestroy() {
