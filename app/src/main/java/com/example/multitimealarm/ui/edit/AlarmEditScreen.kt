@@ -655,7 +655,7 @@ fun AlarmEditScreen(
                                         LunarDateUtils.monthDayText(
                                             startLunar.month, startLunar.day, startLunar.leap
                                         ) +
-                                        "提醒；该年没有所选闰月时按普通月，小月没有三十时按月末"
+                                        "提醒（开始日期本身不提醒）；该年没有所选闰月时按普通月，小月没有三十时按月末"
                                 }
                                 IntervalUnit.SHIFT -> {
                                     val step = (intervalValueText.toLongOrNull() ?: 0L).coerceAtLeast(1L)
@@ -671,7 +671,8 @@ fun AlarmEditScreen(
                                 }
                                 else -> {
                                     "从 " + startDate.format(DateTimeFormatter.ofPattern("yyyy年M月d日")) +
-                                        " 起，每隔 ${intervalValueText.ifBlank { "?" }} ${intervalUnit.label()}提醒一次；" +
+                                        " 起，每隔 ${intervalValueText.ifBlank { "?" }} ${intervalUnit.label()}提醒一次" +
+                                        "（开始日期本身不提醒）；" +
                                         "天按自然日、月按实际日历月份计算" +
                                         if (pickedLunarDate) "。想每年农历同日提醒，把单位改为「年」" else ""
                                 }

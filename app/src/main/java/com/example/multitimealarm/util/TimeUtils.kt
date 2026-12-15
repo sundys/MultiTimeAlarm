@@ -277,7 +277,9 @@ object TimeUtils {
      * - 月：`plusMonths` 按真实月份计算（1 月 31 日 + 1 月 = 2 月 28/29 日），
      *   每次都从锚点重新加，不会出现"2 月 28 日之后一直按 28 日"的漂移
      *
-     * 锚点在将来时，第一次触发就是锚点当天的时间点；锚点已过则向后推进到下一个未来时刻。
+     * 开始日期本身只是锚点、不触发提醒（与轮班一致）：首次提醒落在「锚点 + 1 个间隔」，
+     * 锚点已过时按相位向后推进到下一个未来时刻。这样「每隔 90 天、今天开始」的下次提醒
+     * 是 90 天后，列表显示的也始终是真正的下次提醒日，而不是开始日期当天。
      */
     private fun nextInterval(now: Long, task: AlarmTaskEntity, time: AlarmTimeEntity): Long? {
         val value = task.intervalValue
@@ -287,13 +289,11 @@ object TimeUtils {
         val anchorDate = task.intervalStartEpochDay
             ?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
             ?: createdDate
-        // 轮班：开始日期本身不是提醒日，不能落到下面的「锚点在将来」提前返回
+        // 轮班：开始日期本身不是提醒日（首次提醒 = 开始日期 + N 天）
         if (task.intervalUnit == IntervalUnit.SHIFT) {
             return nextShift(now, value, anchorDate, time, zone)
         }
         val anchor = anchorDate.atTime(time.hour, time.minute, time.second).atZone(zone)
-        val anchorMillis = anchor.toInstant().toEpochMilli()
-        if (anchorMillis > now) return anchorMillis
 
         val unit = task.intervalUnit
         if (unit == IntervalUnit.LUNAR_YEAR) {
@@ -318,7 +318,8 @@ object TimeUtils {
             IntervalUnit.LUNAR_YEAR -> 0L
             IntervalUnit.SHIFT -> 0L
         }
-        if (k < 0) k = 0
+        // 开始日期本身不提醒，周期数至少为 1（首次提醒 = 锚点 + 1 个间隔）
+        if (k < 1) k = 1
         var candidate = anchor.plus(k * value, chrono)
         while (candidate.toInstant().toEpochMilli() <= now) {
             k += 1
@@ -363,6 +364,7 @@ object TimeUtils {
      * 农历年循环：从锚点日期的农历月日出发，每年农历同月同日提醒（生日等场景）。
      *
      * 锚点日期决定农历月日与闰月标记；[value] 是每隔几个农历年。
+     * 与其它间隔单位一致，开始日期本身不提醒：首次提醒在锚点之后第 [value] 个农历年。
      * 该年没有所选闰月时按普通月，小月没有三十时取该月最后一天（见 [LunarDateUtils.yearlyOccurrence]）。
      */
     private fun nextLunarYearly(
@@ -374,7 +376,8 @@ object TimeUtils {
     ): Long? {
         val anchorLunar = LunarDateUtils.fromGregorian(anchorDate)
         val step = value.coerceIn(1, LUNAR_YEAR_MAX_STEP.toLong()).toInt()
-        var year = anchorLunar.year
+        // 开始日期所在农历年不提醒，从下一个（或下 N 个）农历年开始
+        var year = anchorLunar.year + step
         repeat(LUNAR_YEAR_LOOKAHEAD) {
             if (year > LUNAR_YEAR_MAX) return null
             val date = LunarDateUtils.yearlyOccurrence(year, anchorLunar.month, anchorLunar.day, anchorLunar.leap)

@@ -57,8 +57,8 @@ data class AlarmTaskEntity(
     /** 间隔单位：分钟 / 小时 / 天 / 月 / 年（农历）/ 轮班 */
     val intervalUnit: IntervalUnit = IntervalUnit.MINUTE,
     /**
-     * 间隔循环的开始日期（epoch day），循环在此日期的每个时间点上开始并按 [intervalValue] 推进；
-     * 为空时回退到任务创建日（旧数据）。
+     * 间隔循环的开始日期（epoch day）：作为循环锚点，提醒按 [intervalValue] 从该日期起推进，
+     * 开始日期本身不提醒（首次提醒 = 开始日期 + 1 个间隔）；为空时回退到任务创建日（旧数据）。
      */
     val intervalStartEpochDay: Long? = null,
     val dateEpochDay: Long? = null,

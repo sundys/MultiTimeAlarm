@@ -266,10 +266,11 @@ class TimeUtilsTest {
     }
 
     @Test
-    fun `interval before anchor triggers at anchor`() {
+    fun `interval before anchor starts after one interval`() {
         val t = task(TaskType.INTERVAL, intervalMinutes = 120)
+        // 起始时间 08:00 只是锚点，本身不提醒：首次提醒 10:00
         assertEquals(
-            at(2026, 8, 29, 8, 0),
+            at(2026, 8, 29, 10, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 29, 7, 30)),
         )
     }
@@ -403,7 +404,7 @@ class TimeUtilsTest {
         )
     }
 
-    // 一.7 间隔循环的开始日期：循环从这天的各时间点起算
+    // 一.7 间隔循环的开始日期：只是锚点，开始日期本身不提醒
     @Test
     fun `interval starts from the chosen start date`() {
         val start = LocalDate.of(2026, 9, 5)
@@ -412,16 +413,98 @@ class TimeUtilsTest {
             intervalStartEpochDay = start.toEpochDay(),
             createdAt = at(2026, 8, 29, 8, 0),
         )
-        // 开始日期还没到：第一次触发就是开始日期当天的时间点，与创建日无关
+        // 开始日期还没到：开始日期本身不提醒，第一次提醒是开始日期 + 2 天
         assertEquals(
-            at(2026, 9, 5, 8, 0),
+            at(2026, 9, 7, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 8, 29, 10, 0)),
         )
-        // 开始日期起每 2 天一次
+        // 开始日期当天的时间已过，下一次仍是开始日期 + 2 天
         assertEquals(
             at(2026, 9, 7, 8, 0),
             TimeUtils.nextTriggerAt(t, time(8, 0), now = at(2026, 9, 5, 9, 0)),
         )
+    }
+
+    // 用户报的场景：每隔 90 天、今天开始，下次提醒应是 90 天后，而不是今天
+    @Test
+    fun `interval starting today rings one interval later`() {
+        val today = LocalDate.of(2026, 12, 15)
+        val now = at(2026, 12, 15, 10, 0)
+        // 开始时间在今天晚些时候：开始日期本身不提醒，仍然顺延一个间隔
+        val expected = at(2027, 3, 15, 20, 0)
+        val cases = listOf(
+            "90 天" to task(
+                TaskType.INTERVAL, intervalValue = 90, intervalUnit = IntervalUnit.DAY,
+                intervalStartEpochDay = today.toEpochDay(),
+            ),
+            "3 个月" to task(
+                TaskType.INTERVAL, intervalValue = 3, intervalUnit = IntervalUnit.MONTH,
+                intervalStartEpochDay = today.toEpochDay(),
+            ),
+            "90 天轮班" to task(
+                TaskType.INTERVAL, intervalValue = 90, intervalUnit = IntervalUnit.SHIFT,
+                intervalStartEpochDay = today.toEpochDay(),
+            ),
+        )
+        cases.forEach { (label, t) ->
+            assertEquals(
+                "$label：开始日期今天也不在当天提醒",
+                expected,
+                TimeUtils.nextTriggerAt(t, time(20, 0), now = now),
+            )
+        }
+        // 开始时间已过（今天 08:00）：下一次同样是 90 天后的 08:00
+        val day = task(
+            TaskType.INTERVAL, intervalValue = 90, intervalUnit = IntervalUnit.DAY,
+            intervalStartEpochDay = today.toEpochDay(),
+        )
+        assertEquals(
+            at(2027, 3, 15, 8, 0),
+            TimeUtils.nextTriggerAt(day, time(8, 0), now = now),
+        )
+    }
+
+    // 其它间隔单位同样：开始日期本身不提醒，首次提醒落在锚点 + 1 个间隔
+    @Test
+    fun `interval units all skip the start date`() {
+        val today = LocalDate.of(2026, 12, 15)
+        val start = today.toEpochDay()
+        val now = at(2026, 12, 15, 10, 0)
+        val t = time(20, 0)
+
+        assertEquals(
+            "分钟：20:00 起每隔 30 分钟，首次是 20:30",
+            at(2026, 12, 15, 20, 30),
+            TimeUtils.nextTriggerAt(
+                task(
+                    TaskType.INTERVAL, intervalValue = 30, intervalUnit = IntervalUnit.MINUTE,
+                    intervalStartEpochDay = start,
+                ),
+                t, now,
+            ),
+        )
+        assertEquals(
+            "小时：20:00 起每隔 5 小时，首次是次日 01:00",
+            at(2026, 12, 16, 1, 0),
+            TimeUtils.nextTriggerAt(
+                task(
+                    TaskType.INTERVAL, intervalValue = 5, intervalUnit = IntervalUnit.HOUR,
+                    intervalStartEpochDay = start,
+                ),
+                t, now,
+            ),
+        )
+        // 农历年单位依赖 Android ICU（JVM 单测不可用），只验证它不会退化成今天触发
+        val lunarNext = TimeUtils.nextTriggerAt(
+            task(
+                TaskType.INTERVAL, intervalValue = 1, intervalUnit = IntervalUnit.LUNAR_YEAR,
+                intervalStartEpochDay = start,
+            ),
+            t, now,
+        )
+        if (lunarNext != null) {
+            assertTrue("农历年：不能落在开始日期当天", lunarNext > at(2026, 12, 15, 23, 59))
+        }
     }
 
     @Test
