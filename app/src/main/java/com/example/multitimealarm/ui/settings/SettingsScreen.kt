@@ -535,7 +535,7 @@ fun SettingsScreen(
                     iconTint = SettingTint.Teal,
                     title = "翻转静音",
                     subtitle = if (flipMute) {
-                        "响铃时把手机翻到屏幕朝下，静音并贪睡 5 分钟"
+                        "响铃时把手机翻到屏幕朝下，按任务设置的贪睡时长与次数贪睡；次数用完后只能上划关闭"
                     } else {
                         "已关闭，翻转手机不会静音"
                     },
@@ -562,7 +562,7 @@ fun SettingsScreen(
                     iconTint = SettingTint.Orange,
                     title = "音量键静音",
                     subtitle = if (volumeKeyMute) {
-                        "锁屏响铃时按音量加 / 减键，静音并贪睡 5 分钟；解锁后音量键只调节音量"
+                        "锁屏响铃时按音量加 / 减键，按任务设置的贪睡时长与次数贪睡；解锁后音量键只调节音量"
                     } else {
                         "已关闭，音量键只调节音量，不会静音"
                     },

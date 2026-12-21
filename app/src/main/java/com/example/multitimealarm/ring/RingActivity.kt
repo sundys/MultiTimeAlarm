@@ -182,13 +182,20 @@ class RingActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
-    /** 锁屏状态下响铃时的音量键才视为静音操作 */
+    /** 锁屏状态下响铃时的音量键才视为静音操作；贪睡次数用完后恢复为调节音量 */
     private fun isVolumeMuteKey(keyCode: Int): Boolean {
         val isVolumeKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        return isVolumeKey && RingService.isRinging &&
-            RingBehaviorStore.isVolumeKeyMuteEnabled(this) &&
-            isKeyguardLocked()
+        if (!isVolumeKey || !RingService.isRinging ||
+            !RingBehaviorStore.isVolumeKeyMuteEnabled(this) || !isKeyguardLocked()
+        ) {
+            return false
+        }
+        val info = ringInfo
+        // 倒计时提醒没有贪睡次数限制；任务闹钟与「再等 N 分钟」按钮共用贪睡次数上限
+        return info.timeId <= 0 ||
+            info.snoozeMaxCount == 0 ||
+            info.snoozeCount < info.snoozeMaxCount
     }
 
     /** 当前是否处于锁屏状态 */
@@ -197,7 +204,7 @@ class RingActivity : ComponentActivity() {
             ?.isKeyguardLocked == true
     }.getOrDefault(false)
 
-    /** 按音量键：静音并按固定 5 分钟贪睡（倒计时提醒没有可续期任务，直接停止响铃） */
+    /** 按音量键：静音并按任务配置贪睡（倒计时提醒没有可续期任务，直接停止响铃） */
     private fun muteByVolumeKey() {
         if (isFinishing || isDestroyed) return
         if (ringInfo.timeId > 0) {

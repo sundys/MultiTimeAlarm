@@ -53,12 +53,10 @@ class RingService : Service() {
         private const val TIMEOUT_MS = 10 * 60_000L
 
         const val ACTION_STOP = "com.example.multitimealarm.ring.STOP"
-        /** 翻转静音 / 音量键静音：停止响铃并按固定 5 分钟贪睡 */
+        /** 翻转静音 / 音量键静音：停止响铃并按任务配置的贪睡时长与次数贪睡 */
         const val ACTION_MUTE = "com.example.multitimealarm.ring.MUTE"
         /** 响铃被停止（静音贪睡 / 关闭 / 超时）：响铃页据此收起 */
         const val ACTION_RING_STOPPED = "com.example.multitimealarm.ring.STOPPED"
-        /** 翻转 / 音量键静音后的固定贪睡时长（分钟） */
-        const val MUTE_SNOOZE_MINUTES = 5L
 
         /** 渐增音量：初始 10%，每 1.5 秒加 10%，13.5 秒达到 100%（15 秒内） */
         private const val VOLUME_INITIAL = 0.1f
@@ -136,7 +134,7 @@ class RingService : Service() {
             }
         }
 
-        /** 静音并贪睡 5 分钟（翻转静音 / 音量键静音 / 响铃页按键共用） */
+        /** 静音并贪睡（翻转静音 / 音量键静音 / 响铃页按键共用） */
         fun muteAndSnooze(context: Context) {
             runCatching {
                 context.startService(Intent(context, RingService::class.java).setAction(ACTION_MUTE))
@@ -157,7 +155,7 @@ class RingService : Service() {
      * 响铃页在前台时由 [RingActivity.dispatchKeyEvent] 直接消费音量键；
      * 锁屏被 ROM 拦住全屏页、或用户停留在其他应用时，按键不会到达本应用 Activity，
      * 但系统会把音量键作用到正在发声的闹钟音量流上。这里监听闹钟音量设置的变化，
-     * 变化即视为用户按了音量键 → 静音并贪睡 5 分钟。
+     * 变化即视为用户按了音量键 → 静音并按任务配置贪睡。
      * 标准 Android 与 MIUI / HyperOS / ColorOS 的闹钟音量键都走这条系统通道。
      */
     private var volumeObserver: ContentObserver? = null
@@ -275,8 +273,12 @@ class RingService : Service() {
         return START_NOT_STICKY
     }
 
-    /** 按设置启动翻转静音 / 音量键静音监听（只在响铃期间） */
+    /** 按设置启动翻转静音 / 音量键静音监听（只在响铃期间；贪睡次数用完后不再启用） */
     private fun startMuteGestures() {
+        if (!canMuteSnooze()) {
+            Log.i(TAG, "贪睡次数已用完（$lastSnoozeCount/$lastSnoozeMaxCount），禁用翻转/音量键静音")
+            return
+        }
         if (RingBehaviorStore.isFlipMuteEnabled(this)) {
             val detector = flipDetector ?: FlipDetector(this) { muteAndSnoozeInternal() }
                 .also { flipDetector = it }
@@ -285,6 +287,18 @@ class RingService : Service() {
         if (RingBehaviorStore.isVolumeKeyMuteEnabled(this)) {
             startVolumeKeyWatchers()
         }
+    }
+
+    /**
+     * 当前这次响铃是否还允许翻转 / 音量键静音贪睡。
+     *
+     * 任务闹钟与响铃页的「再等 N 分钟」按钮共用同一套贪睡次数上限：
+     * 达到上限（[lastSnoozeMaxCount] 非 0 且 [lastSnoozeCount] 已不小于它）后，
+     * 翻转与音量键不再静音，只能上划关闭；倒计时提醒没有贪睡次数概念，允许静音停止。
+     */
+    private fun canMuteSnooze(): Boolean {
+        if (lastTimeId <= 0) return true
+        return lastSnoozeMaxCount == 0 || lastSnoozeCount < lastSnoozeMaxCount
     }
 
     /**
@@ -302,7 +316,7 @@ class RingService : Service() {
             val observer = object : ContentObserver(handler) {
                 override fun onChange(selfChange: Boolean) {
                     // 仅锁屏状态下才把音量键当作静音操作；解锁后音量键只调节音量
-                    if (isRinging && !muteHandled && isKeyguardLocked()) {
+                    if (isRinging && !muteHandled && isKeyguardLocked() && canMuteSnooze()) {
                         Log.i(TAG, "锁屏状态下检测到闹钟音量变化（音量键），触发静音贪睡")
                         muteAndSnoozeInternal()
                     }
@@ -330,19 +344,26 @@ class RingService : Service() {
     }
 
     /**
-     * 静音并贪睡 5 分钟（翻转 / 音量键触发）。
+     * 静音并贪睡（翻转 / 音量键触发）。
      *
-     * 与响铃页的「再等 N 分钟」按钮不同：这里按需求固定贪睡 5 分钟；
+     * 贪睡时长与次数完全跟随任务配置：任务设置贪睡 3 分钟就贪睡 3 分钟，
+     * 贪睡次数上限与响铃页「再等 N 分钟」按钮一致（0 表示不限）；
+     * 次数用完后不再允许静音，只能上划关闭。
      * 倒计时提醒（timeId = 0）没有可续期的任务，只停止响铃。
      */
     private fun muteAndSnoozeInternal() {
         if (muteHandled) return
+        if (!canMuteSnooze()) {
+            Log.i(TAG, "贪睡次数已用完，忽略静音请求")
+            return
+        }
         muteHandled = true
         val timeId = lastTimeId
         val nextCount = lastSnoozeCount + 1
+        val snoozeMinutes = lastSnoozeMinutes.coerceAtLeast(1).toLong()
         stopRing()
         if (timeId > 0) {
-            runCatching { AlarmScheduler.snooze(this, timeId, MUTE_SNOOZE_MINUTES) }
+            runCatching { AlarmScheduler.snooze(this, timeId, snoozeMinutes) }
                 .onFailure { Log.w(TAG, "静音后贪睡调度失败", it) }
             CoroutineScope(Dispatchers.IO).launch {
                 runCatching {
