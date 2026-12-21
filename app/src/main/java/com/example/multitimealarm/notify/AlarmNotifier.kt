@@ -40,7 +40,9 @@ object AlarmNotifier {
     private const val FALLBACK_NOTIFICATION_ID = 1003
 
     /** 「下个闹钟」常驻通知：渠道与 id 都与响铃通知分开，可单独开关 */
-    private const val NEXT_ALARM_CHANNEL_ID = "next_alarm"
+    private const val NEXT_ALARM_CHANNEL_ID = "next_alarm_v2"
+    /** 旧渠道（LOW 重要性）：国产 ROM 不会在状态栏左上角显示其通知图标，升级后清理 */
+    private const val LEGACY_NEXT_ALARM_CHANNEL_ID = "next_alarm"
     private const val NEXT_ALARM_NOTIFICATION_ID = 1004
 
     /** 倒计时每分钟刷新一次的闹钟请求码 */
@@ -100,11 +102,12 @@ object AlarmNotifier {
     }
 
     /**
-     * 「下个闹钟」常驻通知的渠道：低优先级、无声无振动。
+     * 「下个闹钟」常驻通知的渠道：无声无振动，但在状态栏左上角显示闹钟图标。
      *
-     * 刻意不用 IMPORTANCE_MIN：MIUI / ColorOS / EMUI 等 ROM 会把 MIN 渠道的通知折叠进
-     * 「不重要通知」，或在部分版本里直接不显示，用户就看不到下个闹钟了。
-     * 渠道重要性创建后不可修改，因此这里固定 LOW，只保留通知栏可见、不打扰。
+     * 刻意用 DEFAULT 而不是 LOW / MIN：MIUI / HyperOS / ColorOS 等 ROM 会把低重要性渠道的
+     * 通知折叠进「不重要通知」，状态栏不显示通知图标，用户就看不到桌面左上角的闹钟图标了。
+     * 渠道重要性创建后不可修改，因此改用新渠道 ID（next_alarm_v2）并清理旧渠道。
+     * 渠道本身关闭声音与振动，仍然是静默通知。
      */
     private fun ensureNextAlarmChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -112,15 +115,18 @@ object AlarmNotifier {
         val channel = NotificationChannel(
             NEXT_ALARM_CHANNEL_ID,
             "下个闹钟",
-            NotificationManager.IMPORTANCE_LOW,
+            NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "在下拉通知栏常驻显示下一个响铃闹钟的日期与时间"
+            description = "在下拉通知栏常驻显示下一个响铃闹钟的日期与时间，并在状态栏显示闹钟图标"
             setShowBadge(false)
             enableVibration(false)
             setSound(null, null)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
-        runCatching { manager.createNotificationChannel(channel) }
+        runCatching {
+            manager.createNotificationChannel(channel)
+            manager.deleteNotificationChannel(LEGACY_NEXT_ALARM_CHANNEL_ID)
+        }
     }
 
     /** 设置页开关：是否常驻显示「下个闹钟」通知（默认关闭，升级后不打扰用户） */
@@ -249,7 +255,7 @@ object AlarmNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, NEXT_ALARM_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle("多时闹钟")
             .setContentText(text)
             // 国产 ROM 常把通知内容行压窄，长文本用 BigText 展开仍可完整看到
@@ -331,7 +337,7 @@ object AlarmNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, FALLBACK_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle(taskName.ifBlank { context.getString(R.string.default_task_name) })
             .setContentText("提醒时间到，点击查看")
             .setPriority(NotificationCompat.PRIORITY_MAX)

@@ -396,7 +396,7 @@ class RingService : Service() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle(taskName.ifBlank { getString(R.string.default_task_name) })
             .setContentText("提醒时间到")
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -586,7 +586,7 @@ class RingService : Service() {
                 android.app.PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle(lastTaskName.ifBlank { getString(R.string.default_task_name) })
             .setContentText("已停止响铃，点击可继续查看或贪睡")
             .setPriority(NotificationCompat.PRIORITY_HIGH)

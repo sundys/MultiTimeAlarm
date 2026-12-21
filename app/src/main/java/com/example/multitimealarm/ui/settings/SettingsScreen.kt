@@ -497,8 +497,8 @@ fun SettingsScreen(
                     title = "显示通知",
                     subtitle = when {
                         !notificationsAllowed -> "需要先允许通知权限，否则通知栏不会显示"
-                        nextAlarmNotify -> "通知栏常驻显示下个闹钟的日期、星期与时间"
-                        else -> "在下拉通知栏常驻显示下一个响铃闹钟"
+                        nextAlarmNotify -> "通知栏常驻显示下个闹钟，并在状态栏左上角显示闹钟图标"
+                        else -> "在下拉通知栏常驻显示下一个响铃闹钟，并在状态栏显示闹钟图标"
                     },
                     trailing = {
                         Switch(
