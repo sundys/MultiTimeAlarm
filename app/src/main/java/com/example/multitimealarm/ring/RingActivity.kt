@@ -1,9 +1,12 @@
 package com.example.multitimealarm.ring
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.os.Build
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -58,6 +61,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.multitimealarm.data.AppDatabase
 import com.example.multitimealarm.notify.AlarmNotifier
@@ -65,6 +69,7 @@ import com.example.multitimealarm.scheduler.AlarmScheduler
 import com.example.multitimealarm.ui.theme.MultiTimeAlarmTheme
 import com.example.multitimealarm.ui.theme.TABULAR_FIGURES
 import com.example.multitimealarm.ui.theme.ThemeStore
+import com.example.multitimealarm.util.RingBehaviorStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -142,6 +147,67 @@ class RingActivity : ComponentActivity() {
         vibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true,
     )
 
+    /** 服务停止响铃（翻转静音 / 音量键静音 / 超时）时收起响铃页 */
+    private val ringStoppedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == RingService.ACTION_RING_STOPPED && !isFinishing && !isDestroyed) {
+                finish()
+            }
+        }
+    }
+
+    /** 本次音量键按下是否已被响铃页消费（用于把对应的抬起事件也一并消费） */
+    private var volumeKeyConsumed = false
+
+    /**
+     * 音量加 / 减键静音：仅锁屏状态下生效，响铃页直接消费按键避免系统先调音量。
+     * 非锁屏（已解锁）状态下音量键只调节音量，不触发静音。
+     * 锁屏被 ROM 拦住全屏页时，由 [RingService] 监听闹钟音量流变化兜底。
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (isVolumeMuteKey(keyCode)) {
+            if (event.repeatCount == 0) muteByVolumeKey()
+            volumeKeyConsumed = true
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (isVolumeMuteKey(keyCode) && volumeKeyConsumed) {
+            volumeKeyConsumed = false
+            // 按下已触发静音，抬起同样消费，防止系统再调一次音量
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    /** 锁屏状态下响铃时的音量键才视为静音操作 */
+    private fun isVolumeMuteKey(keyCode: Int): Boolean {
+        val isVolumeKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        return isVolumeKey && RingService.isRinging &&
+            RingBehaviorStore.isVolumeKeyMuteEnabled(this) &&
+            isKeyguardLocked()
+    }
+
+    /** 当前是否处于锁屏状态 */
+    private fun isKeyguardLocked(): Boolean = runCatching {
+        (getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)
+            ?.isKeyguardLocked == true
+    }.getOrDefault(false)
+
+    /** 按音量键：静音并按固定 5 分钟贪睡（倒计时提醒没有可续期任务，直接停止响铃） */
+    private fun muteByVolumeKey() {
+        if (isFinishing || isDestroyed) return
+        if (ringInfo.timeId > 0) {
+            RingService.muteAndSnooze(this)
+        } else {
+            RingService.stop(this)
+        }
+        finish()
+    }
+
     /** 从通知点入而服务已超时停止时，重新开始响铃 */
     private fun ensureRinging(info: RingInfo) {
         if (!RingService.isRinging && info.timeId > 0) {
@@ -155,6 +221,13 @@ class RingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 注册到 onDestroy：锁屏 / 切到后台时也保持监听，服务静音后能及时收起响铃页
+        ContextCompat.registerReceiver(
+            this,
+            ringStoppedReceiver,
+            IntentFilter(RingService.ACTION_RING_STOPPED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setTurnScreenOn(true)
         } else {
@@ -185,6 +258,11 @@ class RingActivity : ComponentActivity() {
         setIntent(intent)
         ringInfo = readRingInfo(intent)
         ensureRinging(ringInfo)
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(ringStoppedReceiver) }
+        super.onDestroy()
     }
 
     @Composable

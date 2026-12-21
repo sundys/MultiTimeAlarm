@@ -362,6 +362,26 @@ class TimeUtilsTest {
     }
 
     @Test
+    fun `formatRemainingText shows minutes within 60 minutes`() {
+        val now = 1_700_000_000_000L
+        assertEquals("30分后响铃", TimeUtils.formatRemainingText(now + 30 * 60_000L, now))
+        assertEquals("60分后响铃", TimeUtils.formatRemainingText(now + 60 * 60_000L, now))
+        assertEquals("1分后响铃", TimeUtils.formatRemainingText(now + 60_000L, now))
+        // 不足 1 分钟显示「即将响铃」
+        assertEquals("即将响铃", TimeUtils.formatRemainingText(now + 59_999L, now))
+        assertEquals("即将响铃", TimeUtils.formatRemainingText(now + 1L, now))
+    }
+
+    @Test
+    fun `formatRemainingText is hidden beyond 60 minutes and when expired`() {
+        val now = 1_700_000_000_000L
+        assertNull(TimeUtils.formatRemainingText(now + 60 * 60_000L + 1, now))
+        assertNull(TimeUtils.formatRemainingText(now + 24 * 3_600_000L, now))
+        assertNull(TimeUtils.formatRemainingText(now, now))
+        assertNull(TimeUtils.formatRemainingText(now - 1, now))
+    }
+
+    @Test
     fun `monthly keeps the seconds of the time point`() {
         val t = task(TaskType.MONTHLY, monthDays = "1")
         val trigger = TimeUtils.nextTriggerAt(t, time(8, 0, 30), now = at(2026, 8, 20, 10, 0))

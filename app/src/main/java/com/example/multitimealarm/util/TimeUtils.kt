@@ -97,6 +97,26 @@ object TimeUtils {
             "${weekdayText(date)} ${HHMM_FORMATTER.format(dateTime)}"
     }
 
+    /** 通知栏倒计时只显示 60 分钟以内的闹钟 */
+    const val COUNTDOWN_WINDOW_MS = 60 * 60 * 1000L
+
+    /**
+     * 距离下次响铃的剩余时长文案：
+     * - 小于 1 分钟：`即将响铃`
+     * - 1～60 分钟：`30分后响铃`
+     * - 超过 60 分钟或已过期：返回 null（通知栏不显示提示）
+     */
+    fun formatRemainingText(
+        epochMillis: Long,
+        now: Long = System.currentTimeMillis(),
+    ): String? {
+        val remain = epochMillis - now
+        if (remain <= 0L || remain > COUNTDOWN_WINDOW_MS) return null
+        if (remain < 60_000L) return "即将响铃"
+        val minutes = remain / 60_000L
+        return "${minutes}分后响铃"
+    }
+
     /**
      * 计算一个时间点的下一次触发时刻（毫秒）。已过期或不可触发时返回 null。
      *

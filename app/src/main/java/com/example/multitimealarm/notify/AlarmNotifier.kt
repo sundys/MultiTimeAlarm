@@ -2,6 +2,7 @@ package com.example.multitimealarm.notify
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -21,6 +23,8 @@ import com.example.multitimealarm.data.AlarmTimeEntity
 import com.example.multitimealarm.ring.RingActivity
 
 object AlarmNotifier {
+
+    private const val TAG = "AlarmNotifier"
 
     private const val CHANNEL_ID = "alarm_ring"
 
@@ -38,6 +42,10 @@ object AlarmNotifier {
     /** 「下个闹钟」常驻通知：渠道与 id 都与响铃通知分开，可单独开关 */
     private const val NEXT_ALARM_CHANNEL_ID = "next_alarm"
     private const val NEXT_ALARM_NOTIFICATION_ID = 1004
+
+    /** 倒计时每分钟刷新一次的闹钟请求码 */
+    private const val NEXT_ALARM_TICK_REQUEST_CODE = 1005
+    private const val MINUTE_MS = 60_000L
 
     private const val PREFS_NAME = "app_settings"
     private const val KEY_NEXT_ALARM_NOTIFY = "next_alarm_notify"
@@ -138,6 +146,7 @@ object AlarmNotifier {
     suspend fun refreshNextAlarmNotification(context: Context) {
         val appContext = context.applicationContext
         if (!isNextAlarmNotificationEnabled(appContext)) {
+            cancelNextAlarmTick(appContext)
             runCatching {
                 NotificationManagerCompat.from(appContext).cancel(NEXT_ALARM_NOTIFICATION_ID)
             }
@@ -160,17 +169,76 @@ object AlarmNotifier {
                 }
                 .minOrNull()
         }.getOrNull()
+        val now = System.currentTimeMillis()
         val text = if (next != null) {
-            "下个闹钟 " + com.example.multitimealarm.util.TimeUtils.formatNextAlarmText(next)
+            val base = "下个闹钟 " +
+                com.example.multitimealarm.util.TimeUtils.formatNextAlarmText(next)
+            // 60 分钟以内追加「X分后响铃 / 即将响铃」，超过 60 分钟只显示原有内容
+            val remaining = com.example.multitimealarm.util.TimeUtils
+                .formatRemainingText(next, now)
+            if (remaining != null) "$base，$remaining" else base
         } else {
             "暂无已开启的闹钟"
         }
-        postNextAlarmNotification(appContext, text)
+        val posted = postNextAlarmNotification(appContext, text)
+        if (posted && next != null) {
+            scheduleNextAlarmTick(appContext, next, now)
+        } else {
+            cancelNextAlarmTick(appContext)
+        }
     }
 
+    /**
+     * 安排下一次刷新「下个闹钟」通知的闹钟。
+     *
+     * 倒计时是相对时间，常驻通知不刷新就会过期：
+     * - 距响铃 60 分钟以上：只安排到进入 60 分钟窗口的那一刻，之后才开始倒计时
+     * - 60 分钟以内：每个整分钟刷新一次，保证「X分后响铃」及时变化
+     * 没有通知权限 / 通知关闭 / 无下个闹钟时由调用方取消这个闹钟。
+     */
+    private fun scheduleNextAlarmTick(context: Context, next: Long, now: Long) {
+        val remain = next - now
+        if (remain <= 0L) {
+            cancelNextAlarmTick(context)
+            return
+        }
+        val triggerAt = if (remain >= com.example.multitimealarm.util.TimeUtils.COUNTDOWN_WINDOW_MS) {
+            next - com.example.multitimealarm.util.TimeUtils.COUNTDOWN_WINDOW_MS + 1L
+        } else {
+            now + (MINUTE_MS - now % MINUTE_MS)
+        }
+        runCatching {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = nextAlarmTickPendingIntent(context)
+            val canExact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+            val exactOk = canExact && runCatching {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }.isSuccess
+            if (!exactOk) {
+                // 缺少精确闹钟权限时降级：通知倒计时刷新晚几分钟不影响响铃本身
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+        }.onFailure { Log.w(TAG, "安排下个闹钟通知刷新失败", it) }
+    }
+
+    private fun cancelNextAlarmTick(context: Context) {
+        runCatching {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.cancel(nextAlarmTickPendingIntent(context))
+        }
+    }
+
+    private fun nextAlarmTickPendingIntent(context: Context): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            NEXT_ALARM_TICK_REQUEST_CODE,
+            Intent(context, NextAlarmTickReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
     @SuppressLint("MissingPermission")
-    private fun postNextAlarmNotification(context: Context, text: String) {
-        if (!canPostNotifications(context)) return
+    private fun postNextAlarmNotification(context: Context, text: String): Boolean {
+        if (!canPostNotifications(context)) return false
         ensureNextAlarmChannel(context)
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?: Intent(context, com.example.multitimealarm.MainActivity::class.java)
@@ -196,9 +264,9 @@ object AlarmNotifier {
             .setShowWhen(false)
             .setContentIntent(contentIntent)
             .build()
-        runCatching {
+        return runCatching {
             NotificationManagerCompat.from(context).notify(NEXT_ALARM_NOTIFICATION_ID, notification)
-        }
+        }.onFailure { Log.w(TAG, "发送下个闹钟通知失败", it) }.isSuccess
     }
 
     /** 是否允许全屏意图（Android 14+ 需用户授权，低版本默认允许） */

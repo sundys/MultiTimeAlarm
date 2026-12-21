@@ -39,7 +39,10 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -172,6 +175,16 @@ fun SettingsScreen(
     // 「隐藏最近任务卡片」：不在多任务界面显示本应用，避免被误划掉
     var hideFromRecents by remember {
         mutableStateOf(com.example.multitimealarm.util.RecentsStore.isHidden(context))
+    }
+    // 响铃行为：翻转静音 / 音量键静音 / 渐增音量
+    var flipMute by remember {
+        mutableStateOf(com.example.multitimealarm.util.RingBehaviorStore.isFlipMuteEnabled(context))
+    }
+    var volumeKeyMute by remember {
+        mutableStateOf(com.example.multitimealarm.util.RingBehaviorStore.isVolumeKeyMuteEnabled(context))
+    }
+    var gradualVolume by remember {
+        mutableStateOf(com.example.multitimealarm.util.RingBehaviorStore.isGradualVolumeEnabled(context))
     }
     val versionName = remember {
         runCatching {
@@ -351,6 +364,9 @@ fun SettingsScreen(
         nextAlarmNotify =
             com.example.multitimealarm.notify.AlarmNotifier.isNextAlarmNotificationEnabled(context)
         hideFromRecents = com.example.multitimealarm.util.RecentsStore.isHidden(context)
+        flipMute = com.example.multitimealarm.util.RingBehaviorStore.isFlipMuteEnabled(context)
+        volumeKeyMute = com.example.multitimealarm.util.RingBehaviorStore.isVolumeKeyMuteEnabled(context)
+        gradualVolume = com.example.multitimealarm.util.RingBehaviorStore.isGradualVolumeEnabled(context)
         if (Build.VERSION.SDK_INT >= 31) {
             exactAlarmAllowed = alarmManager.canScheduleExactAlarms()
         }
@@ -509,6 +525,90 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { setHideFromRecents(!hideFromRecents) },
+                )
+            }
+
+            // ============ 响铃 ============
+            SettingSection("响铃") {
+                SettingItem(
+                    icon = Icons.Filled.ScreenRotation,
+                    iconTint = SettingTint.Teal,
+                    title = "翻转静音",
+                    subtitle = if (flipMute) {
+                        "响铃时把手机翻到屏幕朝下，静音并贪睡 5 分钟"
+                    } else {
+                        "已关闭，翻转手机不会静音"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = flipMute,
+                            onCheckedChange = { enabled ->
+                                flipMute = enabled
+                                com.example.multitimealarm.util.RingBehaviorStore
+                                    .setFlipMuteEnabled(context, enabled)
+                            },
+                        )
+                    },
+                    onClick = {
+                        val enabled = !flipMute
+                        flipMute = enabled
+                        com.example.multitimealarm.util.RingBehaviorStore
+                            .setFlipMuteEnabled(context, enabled)
+                    },
+                )
+                SettingDivider()
+                SettingItem(
+                    icon = Icons.Filled.VolumeOff,
+                    iconTint = SettingTint.Orange,
+                    title = "音量键静音",
+                    subtitle = if (volumeKeyMute) {
+                        "锁屏响铃时按音量加 / 减键，静音并贪睡 5 分钟；解锁后音量键只调节音量"
+                    } else {
+                        "已关闭，音量键只调节音量，不会静音"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = volumeKeyMute,
+                            onCheckedChange = { enabled ->
+                                volumeKeyMute = enabled
+                                com.example.multitimealarm.util.RingBehaviorStore
+                                    .setVolumeKeyMuteEnabled(context, enabled)
+                            },
+                        )
+                    },
+                    onClick = {
+                        val enabled = !volumeKeyMute
+                        volumeKeyMute = enabled
+                        com.example.multitimealarm.util.RingBehaviorStore
+                            .setVolumeKeyMuteEnabled(context, enabled)
+                    },
+                )
+                SettingDivider()
+                SettingItem(
+                    icon = Icons.Filled.VolumeUp,
+                    iconTint = SettingTint.Blue,
+                    title = "渐增音量",
+                    subtitle = if (gradualVolume) {
+                        "响铃后从 10% 开始，每 1.5 秒增加 10%，15 秒内达到最大音量"
+                    } else {
+                        "已关闭，响铃后直接以最大音量播放"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = gradualVolume,
+                            onCheckedChange = { enabled ->
+                                gradualVolume = enabled
+                                com.example.multitimealarm.util.RingBehaviorStore
+                                    .setGradualVolumeEnabled(context, enabled)
+                            },
+                        )
+                    },
+                    onClick = {
+                        val enabled = !gradualVolume
+                        gradualVolume = enabled
+                        com.example.multitimealarm.util.RingBehaviorStore
+                            .setGradualVolumeEnabled(context, enabled)
+                    },
                 )
             }
 

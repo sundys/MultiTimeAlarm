@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -18,12 +19,19 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.multitimealarm.R
 import com.example.multitimealarm.data.AlarmTimeEntity
 import com.example.multitimealarm.data.AlarmTaskEntity
+import com.example.multitimealarm.data.AppDatabase
 import com.example.multitimealarm.notify.AlarmNotifier
+import com.example.multitimealarm.scheduler.AlarmScheduler
+import com.example.multitimealarm.util.RingBehaviorStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * 响铃前台服务：铃声与振动由前台服务承载，
@@ -45,6 +53,19 @@ class RingService : Service() {
         private const val TIMEOUT_MS = 10 * 60_000L
 
         const val ACTION_STOP = "com.example.multitimealarm.ring.STOP"
+        /** 翻转静音 / 音量键静音：停止响铃并按固定 5 分钟贪睡 */
+        const val ACTION_MUTE = "com.example.multitimealarm.ring.MUTE"
+        /** 响铃被停止（静音贪睡 / 关闭 / 超时）：响铃页据此收起 */
+        const val ACTION_RING_STOPPED = "com.example.multitimealarm.ring.STOPPED"
+        /** 翻转 / 音量键静音后的固定贪睡时长（分钟） */
+        const val MUTE_SNOOZE_MINUTES = 5L
+
+        /** 渐增音量：初始 10%，每 1.5 秒加 10%，13.5 秒达到 100%（15 秒内） */
+        private const val VOLUME_INITIAL = 0.1f
+        private const val VOLUME_STEP = 0.1f
+        private const val VOLUME_STEP_MS = 1_500L
+        private const val VOLUME_MAX = 1.0f
+
         const val EXTRA_TIME_ID = "time_id"
         const val EXTRA_TASK_NAME = "task_name"
         const val EXTRA_SNOOZE_MINUTES = "snooze_minutes"
@@ -114,11 +135,51 @@ class RingService : Service() {
                 runCatching { context.stopService(Intent(context, RingService::class.java)) }
             }
         }
+
+        /** 静音并贪睡 5 分钟（翻转静音 / 音量键静音 / 响铃页按键共用） */
+        fun muteAndSnooze(context: Context) {
+            runCatching {
+                context.startService(Intent(context, RingService::class.java).setAction(ACTION_MUTE))
+            }.onFailure { Log.w(TAG, "发送静音指令失败", it) }
+        }
     }
 
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
+
+    /** 翻转静音检测（响铃期间注册） */
+    private var flipDetector: FlipDetector? = null
+
+    /**
+     * 音量键静音的兜底通道。
+     *
+     * 响铃页在前台时由 [RingActivity.dispatchKeyEvent] 直接消费音量键；
+     * 锁屏被 ROM 拦住全屏页、或用户停留在其他应用时，按键不会到达本应用 Activity，
+     * 但系统会把音量键作用到正在发声的闹钟音量流上。这里监听闹钟音量设置的变化，
+     * 变化即视为用户按了音量键 → 静音并贪睡 5 分钟。
+     * 标准 Android 与 MIUI / HyperOS / ColorOS 的闹钟音量键都走这条系统通道。
+     */
+    private var volumeObserver: ContentObserver? = null
+    private var muteHandled = false
+
+    /** 渐增音量状态 */
+    private var gradualVolume = true
+    private var rampVolume = VOLUME_MAX
+    private var rampStep = 0
+    private var rampStarted = false
+
+    private val volumeRampRunnable = object : Runnable {
+        override fun run() {
+            val player = mediaPlayer ?: return
+            rampStep++
+            // 用步数计算，避免浮点累加误差导致多走一步
+            rampVolume = (VOLUME_INITIAL + VOLUME_STEP * rampStep).coerceAtMost(VOLUME_MAX)
+            Log.i(TAG, "渐增音量：${(rampVolume * 100).toInt()}%")
+            runCatching { player.setVolume(rampVolume, rampVolume) }
+            if (rampVolume < VOLUME_MAX) handler.postDelayed(this, VOLUME_STEP_MS)
+        }
+    }
 
     /**
      * 响铃期间持有的 CPU 唤醒锁。
@@ -140,6 +201,7 @@ class RingService : Service() {
     private var lastNote = ""
     private var lastSnoozeMinutes = 5
     private var lastSnoozeMaxCount = 3
+    private var lastSnoozeCount = 0
     private var lastVibrate = true
 
     private val timeoutRunnable = Runnable {
@@ -155,6 +217,14 @@ class RingService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_MUTE) {
+            if (isRinging) {
+                muteAndSnoozeInternal()
+            } else {
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
 
         val timeId = intent?.getLongExtra(EXTRA_TIME_ID, -1L) ?: -1L
         val taskName = intent?.getStringExtra(EXTRA_TASK_NAME).orEmpty()
@@ -164,13 +234,15 @@ class RingService : Service() {
         val note = intent?.getStringExtra(EXTRA_TASK_NOTE).orEmpty()
         val vibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true
 
-        // 记录本次响铃信息，供超时后的"错过闹钟"通知使用
+        // 记录本次响铃信息，供超时后的"错过闹钟"通知与静音贪睡使用
         lastTimeId = timeId
         lastTaskName = taskName
         lastNote = note
         lastSnoozeMinutes = snoozeMinutes
         lastSnoozeMaxCount = snoozeMaxCount
+        lastSnoozeCount = snoozeCount
         lastVibrate = vibrate
+        muteHandled = false
 
         // 先持唤醒锁并请求音频焦点，再启动前台通知与播放：
         // 保证从服务启动到 MediaPlayer 真正出声期间 CPU 不会再次休眠（锁屏不响的主因）
@@ -199,7 +271,88 @@ class RingService : Service() {
         handler.postDelayed(timeoutRunnable, TIMEOUT_MS)
 
         isRinging = true
+        startMuteGestures()
         return START_NOT_STICKY
+    }
+
+    /** 按设置启动翻转静音 / 音量键静音监听（只在响铃期间） */
+    private fun startMuteGestures() {
+        if (RingBehaviorStore.isFlipMuteEnabled(this)) {
+            val detector = flipDetector ?: FlipDetector(this) { muteAndSnoozeInternal() }
+                .also { flipDetector = it }
+            detector.start()
+        }
+        if (RingBehaviorStore.isVolumeKeyMuteEnabled(this)) {
+            startVolumeKeyWatchers()
+        }
+    }
+
+    /**
+     * 音量键静音的兜底监听。
+     *
+     * 响铃页在前台时会直接消费音量键（见 [RingActivity.dispatchKeyEvent]）；
+     * 但锁屏被 ROM 拦住全屏页、或用户停留在其他应用时，按键不会到达本应用 Activity：
+     * 系统会把音量键作用到正在发声的闹钟音量流（volume_alarm）上，
+     * 这里监听该设置项的变化作为兜底。标准 Android 与 MIUI / HyperOS / ColorOS
+     * 的音量键都会改变当前活跃的音频流，因此不依赖厂商私有接口。
+     */
+    private fun startVolumeKeyWatchers() {
+        if (volumeObserver != null) return
+        runCatching {
+            val observer = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    // 仅锁屏状态下才把音量键当作静音操作；解锁后音量键只调节音量
+                    if (isRinging && !muteHandled && isKeyguardLocked()) {
+                        Log.i(TAG, "锁屏状态下检测到闹钟音量变化（音量键），触发静音贪睡")
+                        muteAndSnoozeInternal()
+                    }
+                }
+            }
+            val uri = Settings.System.getUriFor("volume_alarm")
+            contentResolver.registerContentObserver(uri, false, observer)
+            volumeObserver = observer
+        }.onFailure { Log.w(TAG, "监听闹钟音量变化失败", it) }
+    }
+
+    /** 当前是否处于锁屏状态（解锁后音量键只调节音量，不触发静音贪睡） */
+    private fun isKeyguardLocked(): Boolean = runCatching {
+        (getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)
+            ?.isKeyguardLocked == true
+    }.getOrDefault(false)
+
+    private fun stopMuteGestures() {
+        flipDetector?.stop()
+        flipDetector = null
+        volumeObserver?.let { observer ->
+            runCatching { contentResolver.unregisterContentObserver(observer) }
+        }
+        volumeObserver = null
+    }
+
+    /**
+     * 静音并贪睡 5 分钟（翻转 / 音量键触发）。
+     *
+     * 与响铃页的「再等 N 分钟」按钮不同：这里按需求固定贪睡 5 分钟；
+     * 倒计时提醒（timeId = 0）没有可续期的任务，只停止响铃。
+     */
+    private fun muteAndSnoozeInternal() {
+        if (muteHandled) return
+        muteHandled = true
+        val timeId = lastTimeId
+        val nextCount = lastSnoozeCount + 1
+        stopRing()
+        if (timeId > 0) {
+            runCatching { AlarmScheduler.snooze(this, timeId, MUTE_SNOOZE_MINUTES) }
+                .onFailure { Log.w(TAG, "静音后贪睡调度失败", it) }
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching {
+                    AppDatabase.getInstance(applicationContext).alarmDao()
+                        .setSnoozeCount(timeId, nextCount)
+                }.onFailure { Log.w(TAG, "更新贪睡次数失败", it) }
+            }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     /** @return 是否成功进入前台；失败时调用方改用带声音的兜底通知 */
@@ -314,6 +467,12 @@ class RingService : Service() {
         // 已经创建过就不再新建：prepareAsync 尚未就绪时 isPlaying 仍为 false，
         // 只用 isPlaying 判断会重复创建 MediaPlayer（双份铃声且旧实例永不释放）
         if (mediaPlayer == null) {
+            // 渐增音量：只在播放器首次创建时初始化一次
+            gradualVolume = RingBehaviorStore.isGradualVolumeEnabled(this)
+            rampVolume = if (gradualVolume) VOLUME_INITIAL else VOLUME_MAX
+            rampStep = 0
+            rampStarted = false
+            handler.removeCallbacks(volumeRampRunnable)
             // resolveUri 返回 null 只表示用户选了「静音」，此时保持不响
             val preferred = com.example.multitimealarm.util.RingtoneStore.resolveUri(this)
             if (preferred != null) {
@@ -337,6 +496,14 @@ class RingService : Service() {
         }
     }
 
+    /** 播放器就绪后启动渐增音量（关闭渐增或已到最大音量时不启动） */
+    private fun startVolumeRampIfNeeded() {
+        if (!gradualVolume || rampStarted || rampVolume >= VOLUME_MAX) return
+        rampStarted = true
+        handler.removeCallbacks(volumeRampRunnable)
+        handler.postDelayed(volumeRampRunnable, VOLUME_STEP_MS)
+    }
+
     /** 按 URI 创建一个循环播放的 MediaPlayer；创建失败返回 null（调用方可退回默认铃声） */
     private fun openPlayer(uri: android.net.Uri): MediaPlayer? {
         val player = MediaPlayer()
@@ -353,7 +520,12 @@ class RingService : Service() {
             runCatching { player.setWakeMode(this@RingService, PowerManager.PARTIAL_WAKE_LOCK) }
                 .onFailure { Log.w(TAG, "设置播放器唤醒模式失败", it) }
             player.isLooping = true
-            player.setOnPreparedListener { it.start() }
+            player.setOnPreparedListener { prepared ->
+                // 先套用当前渐增音量再开播，避免首帧以系统最大音量爆响
+                runCatching { prepared.setVolume(rampVolume, rampVolume) }
+                prepared.start()
+                startVolumeRampIfNeeded()
+            }
             player.setOnErrorListener { failed, what, extra ->
                 Log.w(TAG, "铃声播放出错（what=$what, extra=$extra），尝试回退系统默认铃声")
                 // 出错时释放，避免留下一个永远不响也无法复用的实例
@@ -427,6 +599,11 @@ class RingService : Service() {
 
     private fun stopRing() {
         handler.removeCallbacks(timeoutRunnable)
+        handler.removeCallbacks(volumeRampRunnable)
+        rampStarted = false
+        rampStep = 0
+        rampVolume = VOLUME_MAX
+        stopMuteGestures()
         mediaPlayer?.run {
             try {
                 if (isPlaying) stop()
@@ -440,6 +617,10 @@ class RingService : Service() {
         releaseAudioFocus()
         releaseWakeLock()
         fallbackRingtoneTried = false
+        // 通知响铃页收起（翻转静音 / 音量键静音 / 超时 / 关闭都走这里）
+        runCatching {
+            sendBroadcast(Intent(ACTION_RING_STOPPED).setPackage(packageName))
+        }
     }
 
     override fun onDestroy() {
